@@ -1,75 +1,76 @@
 # logbook-kai-messageflow-plugin
 
-[航海日誌改 (logbook-kai)](https://github.com/sakura0689/logbook-kai) 用の非公式プラグインです。
+[航海日誌改 (logbook-kai)](https://github.com/sakura0689/logbook-kai) 用の非公式プラグイン「messageflow」と、そこへ艦これの通信を送るための周辺ツールです。
 
-もともと[logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)は、
-Chrome拡張と航海日誌改を中継するために必要な、別プロセス・別ウィンドウのツールでした。
-このプラグインはその機能を航海日誌改本体に統合したもので、**別ウィンドウや別プロセスを
-起動することなく、航海日誌改だけで完結**します。
+もともと [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) は、Chrome 拡張と航海日誌改を中継するための、別プロセス・別ウィンドウのツールでした。このプラグインはその機能を航海日誌改本体に統合したもので、**別ウィンドウや別プロセスを起動せず、航海日誌改だけで完結**します。
 
-## 何ができるか
+> 非公式のツールです。艦これの運営、航海日誌改、七四式電子観測儀の作者とは関係ありません。
 
-- messageflowのWebSocket(SockJS)サーバーを、航海日誌改のプロセス内で起動
-- Chrome拡張から受け取った通信内容を、航海日誌改の処理へ**直接**渡す（プロキシを経由した折り返しが不要）
-- メインウィンドウのタイトルバーに接続状況を表示（例: `航海日誌 25.0.8 [MessageFlow: 接続中]`）
-- 「拡張」メニューから状態確認ダイアログを開いて、接続状況やQueueの処理件数を確認
-- ダイアログから通信ログ（`logs/messageflow_traffic.log`）をその場で確認
-- Chrome拡張との接続が切れたとき（DevTools を閉じたときなど）に、音とポップアップで通知（設定でON/OFFと、通知までの猶予を変更可）
-- ポート番号・受け渡し方式・切断の通知・デバッグログは状態確認ダイアログの「設定」ボタンから変更
+## 構成
 
-## インストール
+| フォルダー | 内容 |
+|---|---|
+| [`plugin/`](./plugin) | 航海日誌改のプラグイン本体 (messageflow サーバー) |
+| [`firefox-extension/`](./firefox-extension) ([導入方法](./firefox-extension/Firefox拡張の導入方法.md)) | Firefox から messageflow へ通信を送る拡張機能 (DevTools 不要) |
+| [`74-hook/`](./74-hook) ([導入方法](./74-hook/七四式フックの導入方法.md)) | 七四式電子観測儀 (岩川版・EN 版) から messageflow へ通信を送るフック |
 
-1. [Releases](../../releases) から `logbook-kai-messageflow-plugin.jar` をダウンロード
-2. 航海日誌改の `plugins` フォルダに置く
-3. 航海日誌改を起動する
+Chrome / Edge で遊ぶ人は、元の [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張を使ってください (このリポジトリに Chrome 版はありません)。
 
-初回起動時に `config/messageflow.json` が自動生成されます。ポート番号を変更するには、
-「拡張」メニュー→MessageFlow→設定ダイアログから変更できます（変更を反映するには航海日誌改の
-再起動が必要です）。
+どれか 1 つを選んで、プラグインと組み合わせます。**送り手は同時に 2 つ使わないでください** (二重に送ってしまいます)。
 
-## 使い方
+## プラグインの導入
 
-### 1. Chrome拡張を入れる（初回だけ）
+1. [Releases](../../releases) から `logbook-kai-messageflow-plugin.jar` をダウンロードします。
+2. 航海日誌改の `plugins` フォルダーに置きます。
+3. 航海日誌改を起動します。
 
-このプラグインはあくまで航海日誌改側の中継役なので、Chrome拡張自体は含まれていません。
-導入方法は[logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)を
-参照してください。
+初回起動時に `config/messageflow.json` が自動生成されます。
 
-### 2. 航海日誌改を起動する
+### 何ができるか
 
-`plugins` フォルダにjarを置いた状態で、航海日誌改本体**のみ**を起動してください。
+- messageflow の WebSocket (SockJS) サーバーを、航海日誌改のプロセス内で起動します (既定のポートは 8890)。
+- 受け取った通信内容を、航海日誌改の処理へ**直接**渡します (プロキシを経由した折り返しが不要)。
+- メインウィンドウのタイトルバーに接続状況を表示します (例: `航海日誌 25.0.8 [MessageFlow: 接続中]`)。
+- 「拡張」メニューの MessageFlow から、状態確認ダイアログを開けます。接続状況や処理件数の確認、通信ログ (`logs/messageflow_traffic.log`) の表示ができます。
+- 送り手との接続が切れたときに、音とポップアップで通知します (設定で ON/OFF と猶予を変更可)。
+- ポート番号・受け渡し方式・切断の通知・デバッグログは、ダイアログの「設定」から変えられます。ポート番号の変更は、航海日誌改の再起動後に反映されます。
 
-### 3. 接続できているか確認する
+「直接渡す」を OFF にすると、元の logbook-kai-messageflow と同じく、航海日誌改のプロキシ経由で渡します。
 
-次のいずれかで確認できます。
+### 接続の確認
 
-- メインウィンドウの**タイトルバー**（`[MessageFlow: 接続中]` / `[MessageFlow: 未接続]`）
-- 「拡張」メニューの **MessageFlow** 項目（●が緑になれば接続中）。クリックすると詳細ダイアログが開く
+- タイトルバーが `[MessageFlow: 接続中]` / `[MessageFlow: 未接続]`
+- 「拡張」メニューの MessageFlow 項目 (● が緑なら接続中)
 
-### 4. 設定を変えたいとき
+## 送り手の導入
 
-デフォルトではmessageflowが8890番で待ち受け、受け取った通信内容を航海日誌改へ直接渡します。
-「直接渡す」をOFFにすると、元のlogbook-kai-messageflowと同じく航海日誌改のプロキシ経由で渡します
-（航海日誌改ポート番号は、指定しなければ航海日誌改本体の設定に自動で合わせます）。
-拡張メニューのMessageFlow詳細ダイアログ内「設定」から変更できます。ポート番号の変更を反映するには
-航海日誌改を再起動してください（受け渡し方式とデバッグログはすぐに反映されます）。
+通信の送り手 (Firefox 拡張・七四式フック) の手順は、それぞれのフォルダーの「導入方法」にあります。航海日誌改、Firefox、七四式そのものの導入は、各アプリの公式の手順を参照してください。
+
+プラグイン側のポート番号を既定 (8890) から変えたときは、送り手側も同じ値に合わせてください (Firefox 拡張は設定画面、七四式フックは環境変数 `EO_MESSAGEFLOW_PORT`)。
+
+## ビルド
+
+JDK 21 と Maven が必要です。
+
+```
+cd plugin
+mvn package
+```
+
+`plugin/target/` に shaded jar ができます。
 
 ## 質問・不具合報告
 
-不具合や質問があれば、[Issues](../../issues) 、[作者X](https://x.com/tonbo2339/)にお気軽にどうぞ。
+[Issues](../../issues) 、[作者X](https://x.com/tonbo2339/)にお気軽にどうぞ。
 
 ## クレジット
 
-- 本プラグイン — tonbo
+- 本プラグイン、Firefox 拡張、七四式フック — tonbo
 - [logbook-kai](https://github.com/sakura0689/logbook-kai) — sanaehirotaka, sakura0689
 - [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) — sakura0689
 
-上記2つのプロジェクトはどちらもMITライセンスで公開されており、このプラグインはそれぞれの
-ソースコードを移植・改変して作っています。
-
-実装はAnthropicのAIアシスタント [Claude](https://claude.ai) 君が頑張って作ってくれました。
+上の 2 つのプロジェクトはどちらも MIT ライセンスで公開されており、このプラグインはそれぞれのソースコードを移植・改変して作っています。実装は Anthropic の AI アシスタント [Claude](https://claude.ai) の助けを借りています。
 
 ## ライセンス
 
-MIT License。詳しくは [LICENSE](./LICENSE) を、同梱しているサードパーティライブラリについては
-[NOTICE.md](./NOTICE.md) を見てください。
+MIT License。詳しくは [LICENSE](./LICENSE) を、同梱しているサードパーティライブラリについては [NOTICE.md](./NOTICE.md) を見てください。

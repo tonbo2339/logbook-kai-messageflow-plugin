@@ -1,0 +1,33 @@
+{
+  "manifest_version": 2,
+  "name": "logbook-messageflow-fff",
+  "version": "0.2.0",
+  "description": "艦これの通信 (API・画像) を、航海日誌改の messageflow へ送ります (Firefox 版)",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "logbook-messageflow-for-firefox@messageFlowFFF",
+      "strict_min_version": "110.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "storage",
+    "*://*.kancolle-server.com/*"
+  ],
+  "background": {
+    "page": "background.html"
+  },
+  "browser_action": {
+    "default_title": "logbook-messageflow-fff"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

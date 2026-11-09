@@ -1,0 +1,4 @@
+# Windows のバッチ・PowerShell・C# は、CRLF のまま保存する (ZIP でダウンロードしても、setup.bat などが、そのまま動くように)
+*.bat -text
+*.ps1 -text
+*.cs -text

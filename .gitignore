@@ -1,6 +1,10 @@
 target/
+node_modules/
 *.class
 *.log
+*.dll
+*.exe
+*.lnk
 
 # IDE
 .idea/
