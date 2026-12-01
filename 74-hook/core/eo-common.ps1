@@ -4,7 +4,8 @@ eo-setup.ps1 と eo-launch.ps1 が、読み込んで使う共通の部品 (単�
 $global:EoGuiErrors が true のとき、失敗を、メッセージ ボックスでも知らせる (黒い窓を出さない、EN 版のショートカット用)。
 #>
 $global:EoGuiErrors = $false
-$script:Labels = @{ iwakawa = '岩川'; en = 'EN' }
+$script:Labels = @{ iwakawa = '岩川'; en = 'EN' }      # ショートカットの名前に使う
+$script:KindNames = @{ iwakawa = '岩川版'; en = 'EN 版' }  # メッセージに使う
 
 function Say([string]$tag, [string]$message, [string]$color) {
     Write-Host "[$tag] $message" -ForegroundColor $color
@@ -18,6 +19,16 @@ function Fail([string]$m) {
         [void][System.Windows.Forms.MessageBox]::Show($m, 'ElectronicObserver (航海日誌改連携)', 'OK', 'Error')
     }
     exit 1
+}
+
+<#
+フォルダーの中身から、観測儀の版を見分ける。'en' (ElectronicObserver.runtimeconfig.json がある = .NET 10)、
+'iwakawa' (ElectronicObserver.exe.config がある = .NET Framework)、どちらでもなければ ''。
+#>
+function Get-ObserverKind([string]$Folder) {
+    if (Test-Path -LiteralPath (Join-Path $Folder 'ElectronicObserver.runtimeconfig.json')) { return 'en' }
+    if (Test-Path -LiteralPath (Join-Path $Folder 'ElectronicObserver.exe.config')) { return 'iwakawa' }
+    return ''
 }
 
 <#
@@ -40,8 +51,9 @@ function Resolve-ObserverFolder([string]$Folder, [string]$Kind, [string]$Usage) 
         }
         Fail "ここには ElectronicObserver.exe がありません (観測儀のフォルダーではありません): $Folder"
     }
-    $isEn = Test-Path -LiteralPath (Join-Path $Folder 'ElectronicObserver.runtimeconfig.json')
-    $isIwakawa = Test-Path -LiteralPath (Join-Path $Folder 'ElectronicObserver.exe.config')
+    $detected = Get-ObserverKind $Folder
+    $isEn = $detected -eq 'en'
+    $isIwakawa = $detected -eq 'iwakawa'
     if ($Kind -eq 'auto') {
         if ($isEn) { $Kind = 'en' }
         elseif ($isIwakawa) { $Kind = 'iwakawa' }
@@ -52,7 +64,7 @@ function Resolve-ObserverFolder([string]$Folder, [string]$Kind, [string]$Usage) 
         $why = if ($isIwakawa) { '岩川版 (.NET Framework) のようです' } else { 'EN 版のフォルダーではないようです (ElectronicObserver.runtimeconfig.json がありません)' }
         Fail "このフォルダーは$why : $Folder`n岩川版は start-iwakawa.bat で起動してください。"
     }
-    Ok "観測儀のフォルダーを確認しました ($($script:Labels[$Kind]) 版): $Folder"
+    Ok "観測儀のフォルダーを確認しました ($($script:KindNames[$Kind])): $Folder"
     return @{ Folder = $Folder; Exe = $exe; Kind = $Kind }
 }
 

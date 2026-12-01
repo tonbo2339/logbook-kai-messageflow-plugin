@@ -73,6 +73,13 @@ namespace EoForward
         }
     }
 
+    /// <summary>時間を測る小さな道具 (遅れをログに書くため)。</summary>
+    static class Clock
+    {
+        public static long Now() { return Stopwatch.GetTimestamp(); }
+        public static double ElapsedMs(long t0) { return (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency; }
+    }
+
     /// <summary>messageflow の 1 つの受け口 (/api など) へつなぐ、SockJS の WebSocket の窓口。つながるまでの分は溜める。</summary>
     sealed class SockJsChannel
     {
@@ -98,6 +105,8 @@ namespace EoForward
 
         /// <summary>再接続までの待ち時間の上限。つなぐ先は同じ PC (localhost) なので、短くても負担は無い。航海日誌改をあとから起動しても、すぐつながる。</summary>
         internal const int MaxRetryDelayMs = 10000;
+        /// <summary>再接続までの、最初の待ち時間。切れるたびに倍にして、MaxRetryDelayMs まで延ばす。</summary>
+        const int InitialRetryDelayMs = 3000;
 
         // 件数だけでなく、大きさ (バイト) にも上限をつける (画像は 1 件が数 MB。つながらないまま数百件ためると、メモリを食う)
         // sendTimeoutMs: 1 件を送るのに、これより長くかかったら (航海日誌改が固まったなど)、切って、つなぎ直す
@@ -157,62 +166,19 @@ namespace EoForward
 
         void Loop()
         {
-            int delay = 3000;
+            int delay = InitialRetryDelayMs;
             while (true)
             {
                 try
                 {
                     using (var ws = new ClientWebSocket())
                     {
-                        string server = rnd.Next(1000).ToString("D3");
-                        string session = Guid.NewGuid().ToString("N").Substring(0, 8);
-                        var uri = new Uri("ws://" + host + ":" + port + path + "/" + server + "/" + session + "/websocket");
-                        ws.ConnectAsync(uri, CancellationToken.None).Wait();
-                        if (ReceiveText(ws) != "o") throw new IOException("unexpected first frame");
-                        delay = 3000;
+                        Connect(ws);
+                        delay = InitialRetryDelayMs;
                         Log.Write("open " + path);
                         var opened = Opened;
                         if (opened != null) { try { opened(); } catch (Exception) { } }
-                        var link = new Link();
-                        var reader = new Thread(() =>
-                        {
-                            try
-                            {
-                                while (ws.State == WebSocketState.Open)
-                                {
-                                    string s = ReceiveText(ws);
-                                    if (s == null || s.StartsWith("c")) break;
-                                }
-                            }
-                            catch (Exception) { }
-                            link.Dead = true;
-                            signal.Set();
-                        }) { IsBackground = true };
-                        reader.Start();
-
-                        while (!link.Dead && ws.State == WebSocketState.Open)
-                        {
-                            Item item = null;
-                            lock (gate) { if (queue.Count > 0) item = queue.First.Value; }
-                            if (item == null) { signal.WaitOne(5000); continue; }
-                            var frame = Encoding.UTF8.GetBytes("[" + J.Q(item.Text) + "]");
-                            var sending = ws.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Text, true, CancellationToken.None);
-                            if (!sending.Wait(sendTimeoutMs))
-                            {
-                                ws.Abort(); // 止まった送信も、読み取り用のスレッドも、これで終わる
-                                throw new IOException("send timeout (" + sendTimeoutMs + " ms): " + item.Name);
-                            }
-                            lock (gate)
-                            {
-                                if (queue.Count > 0 && queue.First.Value == item)
-                                {
-                                    queue.RemoveFirst();
-                                    queueBytes -= SizeOf(item.Text);
-                                }
-                            }
-                            double ms = (Stopwatch.GetTimestamp() - item.T0) * 1000.0 / Stopwatch.Frequency;
-                            Log.Write("sent " + item.Name + " " + frame.Length + "B  event->sent " + ms.ToString("F1") + "ms");
-                        }
+                        Pump(ws);
                     }
                 }
                 catch (Exception e)
@@ -221,6 +187,61 @@ namespace EoForward
                 }
                 Thread.Sleep(delay);
                 delay = Math.Min(delay * 2, MaxRetryDelayMs);
+            }
+        }
+
+        /// <summary>SockJS の WebSocket の形 (/{server}/{session}/websocket) でつなぎ、最初の "o" を待つ。</summary>
+        void Connect(ClientWebSocket ws)
+        {
+            string server = rnd.Next(1000).ToString("D3");
+            string session = Guid.NewGuid().ToString("N").Substring(0, 8);
+            var uri = new Uri("ws://" + host + ":" + port + path + "/" + server + "/" + session + "/websocket");
+            ws.ConnectAsync(uri, CancellationToken.None).Wait();
+            if (ReceiveText(ws) != "o") throw new IOException("unexpected first frame");
+        }
+
+        /// <summary>つながっている間、送り待ちを先頭から送る。切れたら (または送信が時間切れになったら) 戻る。</summary>
+        void Pump(ClientWebSocket ws)
+        {
+            var link = new Link();
+            var reader = new Thread(() =>
+            {
+                try
+                {
+                    while (ws.State == WebSocketState.Open)
+                    {
+                        string s = ReceiveText(ws);
+                        if (s == null || s.StartsWith("c")) break;
+                    }
+                }
+                catch (Exception) { }
+                link.Dead = true;
+                signal.Set();
+            }) { IsBackground = true };
+            reader.Start();
+
+            while (!link.Dead && ws.State == WebSocketState.Open)
+            {
+                Item item = null;
+                lock (gate) { if (queue.Count > 0) item = queue.First.Value; }
+                if (item == null) { signal.WaitOne(5000); continue; }
+                var frame = Encoding.UTF8.GetBytes("[" + J.Q(item.Text) + "]");
+                var sending = ws.SendAsync(new ArraySegment<byte>(frame), WebSocketMessageType.Text, true, CancellationToken.None);
+                if (!sending.Wait(sendTimeoutMs))
+                {
+                    ws.Abort(); // 止まった送信も、読み取り用のスレッドも、これで終わる
+                    throw new IOException("send timeout (" + sendTimeoutMs + " ms): " + item.Name);
+                }
+                lock (gate)
+                {
+                    // 送っている間に、上限で捨てられていなければ、取り除く
+                    if (queue.Count > 0 && queue.First.Value == item)
+                    {
+                        queue.RemoveFirst();
+                        queueBytes -= SizeOf(item.Text);
+                    }
+                }
+                Log.Write("sent " + item.Name + " " + frame.Length + "B  event->sent " + Clock.ElapsedMs(item.T0).ToString("F1") + "ms");
             }
         }
     }
@@ -261,7 +282,15 @@ namespace EoForward
         // 航海日誌改の ImageListener が受け取る場所だけ (Chrome 版・Firefox 版の拡張と同じ)
         static readonly Regex Resource = new Regex(@"/kcs2/(resources/(ship|map|gauge)|img/(common|duty|sally))/");
         static readonly HashSet<string> seen = new HashSet<string>();
-        public static SockJsChannel Image, ImageJson;
+        static SockJsChannel image, imageJson;
+
+        /// <summary>送り先 (/image と /imageJson) を作る。つながる (つなぎ直す) たびに、送り済みの一覧を空にする。</summary>
+        public static void Init(string host, int port)
+        {
+            // 画像は base64 の文字列で、すぐ膨らむので、送り待ちを小さめにする (航海日誌改なしで使っても、メモリを食いすぎない)
+            image = new SockJsChannel(host, port, "/image", 500, 32L * 1024 * 1024) { Opened = ClearSeen };
+            imageJson = new SockJsChannel(host, port, "/imageJson", 500, 16L * 1024 * 1024) { Opened = ClearSeen };
+        }
 
         /// <summary>対象の画像・json だけ、本文を読んで、すぐ送る。e は SessionEventArgs (dynamic で読む)。</summary>
         public static async Task OnBeforeResponseRead(object sender, object e)
@@ -280,15 +309,15 @@ namespace EoForward
                     if (seen.Count >= 50000) seen.Clear();
                     if (!seen.Add(key)) { key = null; return; }
                 }
-                long t0 = Stopwatch.GetTimestamp();
+                long t0 = Clock.Now();
                 byte[] bytes = await ev.GetResponseBody(); // 展開済みの本文
-                double read = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                double read = Clock.ElapsedMs(t0);
                 if (bytes == null || bytes.Length == 0) { Forget(key); return; }
                 bool isJson = uri.AbsolutePath.EndsWith(".json");
                 string text = J.Payload("GET", isJson ? "" : "base64", uri.AbsolutePath, uri.Query, "",
                     isJson ? Encoding.UTF8.GetString(bytes) : Convert.ToBase64String(bytes));
                 Log.Write("image " + uri.AbsolutePath + " " + bytes.Length + "B read " + read.ToString("F1") + "ms");
-                (isJson ? ImageJson : Image).Send(uri.AbsolutePath, text, t0);
+                (isJson ? imageJson : image).Send(uri.AbsolutePath, text, t0);
             }
             catch (Exception ex)
             {
@@ -346,11 +375,7 @@ namespace EoForward
             string env = Environment.GetEnvironmentVariable("EO_MESSAGEFLOW_PORT");
             if (!string.IsNullOrEmpty(env)) int.TryParse(env, out port);
             api = new SockJsChannel("localhost", port, "/api");
-            // 画像は base64 の文字列で、すぐ膨らむので、送り待ちを小さめにする (航海日誌改なしで使っても、メモリを食いすぎない)
-            ImageTap.Image = new SockJsChannel("localhost", port, "/image", 500, 32L * 1024 * 1024);
-            ImageTap.ImageJson = new SockJsChannel("localhost", port, "/imageJson", 500, 16L * 1024 * 1024);
-            ImageTap.Image.Opened = ImageTap.ClearSeen;
-            ImageTap.ImageJson.Opened = ImageTap.ClearSeen;
+            ImageTap.Init("localhost", port);
             Log.Write("hook loaded (" + Environment.Version + "), messageflow port " + port);
             api.Start();
             var t = new Thread(Run) { IsBackground = true, Name = "EoForward" };
@@ -388,51 +413,71 @@ namespace EoForward
             catch (Exception) { return DateTime.Now; }
         }
 
+        const int PollMs = 100;
+        const int MaxWaitPolls = 6000;         // 最大 10 分待つ (初回は、証明書の「セキュリティ警告」に答えるまで、先へ進まない)
+        const int WindowFallbackPolls = 600;   // 内蔵ブラウザが起動しなくても、窓が出てから 60 秒たったら読みにいく
+
+        /// <summary>
+        /// APIObserver.Instance は、最初に読んだときに中身 (プロキシ・証明書の確認など) が作られる。フックが先に読むと、
+        /// 観測儀の起動処理より前に、フックのスレッドで作ってしまうので、観測儀が自分で作って開始するまで待ってから購読する。
+        /// 合図は、内蔵ブラウザの起動。内蔵ブラウザを使わない設定のために、窓が出てから 60 秒たっても、読みにいく。
+        /// </summary>
         static void Run()
         {
             try
             {
-                // APIObserver.Instance は、最初に読んだときに中身 (プロキシ・証明書の確認など) が作られる。フックが先に読むと、
-                // 観測儀の起動処理より前に、フックのスレッドで作ってしまうので、観測儀が自分で作って開始するまで待つ。
-                // 合図は、内蔵ブラウザの起動。内蔵ブラウザを使わない設定のために、窓が出てから 60 秒たっても、読みにいく。
-                // 最大 10 分待つ (初回は、証明書の「セキュリティ警告」に答えるまで、先へ進まない)。
                 DateTime self = SelfStartTime();
-                int windowTicks = 0;
-                for (int i = 0; i < 6000; i++)
+                int windowPolls = 0;
+                bool everReady = false;
+                for (int i = 0; i < MaxWaitPolls; i++)
                 {
-                    if (MainWindowShown()) windowTicks++;
+                    if (MainWindowShown()) windowPolls++;
                     bool browser = BrowserStarted(self);
-                    if (!browser && windowTicks < 600) { Thread.Sleep(100); continue; }
-                    object instance = null;
-                    Type type = null;
-                    foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                    if (browser || windowPolls >= WindowFallbackPolls)
                     {
-                        type = asm.GetType("ElectronicObserver.Observer.APIObserver", false);
-                        if (type != null) break;
-                    }
-                    if (type != null)
-                    {
-                        try
+                        everReady = true;
+                        Type type;
+                        object instance;
+                        if (TryFindObserver(out type, out instance))
                         {
-                            var prop = type.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
-                            instance = prop == null ? null : prop.GetValue(null, null);
+                            Log.Write(browser ? "ready: EOBrowser started" : "ready: 60 s after the window (EOBrowser not found)");
+                            SubscribeAll(type, instance);
+                            return;
                         }
-                        catch (Exception) { instance = null; } // 型の初期化の途中のことがある。もう少し待つ
                     }
-                    if (instance != null)
-                    {
-                        Log.Write(browser ? "ready: EOBrowser started" : "ready: 60 s after the window (EOBrowser not found)");
-                        Subscribe(type, instance, "RequestReceived", "OnRequest");
-                        Subscribe(type, instance, "ResponseReceived", "OnResponse");
-                        if (Environment.GetEnvironmentVariable("EO_FORWARD_IMAGES") != "0") SubscribeImages(type, instance);
-                        else Log.Write("images disabled (EO_FORWARD_IMAGES=0)");
-                        return;
-                    }
-                    Thread.Sleep(100);
+                    Thread.Sleep(PollMs);
                 }
-                Log.Write(MainWindowShown() ? "APIObserver not found (timeout)" : "window not shown (timeout)");
+                Log.Write(everReady ? "APIObserver not found (timeout)" : "observer not ready (timeout)");
             }
             catch (Exception e) { Log.Write("error: " + e); }
+        }
+
+        /// <summary>読み込まれたアセンブリから APIObserver の型を探し、Instance を読む。まだ無ければ false。</summary>
+        static bool TryFindObserver(out Type type, out object instance)
+        {
+            type = null;
+            instance = null;
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                type = asm.GetType("ElectronicObserver.Observer.APIObserver", false);
+                if (type != null) break;
+            }
+            if (type == null) return false;
+            try
+            {
+                var prop = type.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static);
+                instance = prop == null ? null : prop.GetValue(null, null);
+            }
+            catch (Exception) { instance = null; } // 型の初期化の途中のことがある。もう少し待つ
+            return instance != null;
+        }
+
+        static void SubscribeAll(Type type, object instance)
+        {
+            Subscribe(type, instance, "RequestReceived", "OnRequest");
+            Subscribe(type, instance, "ResponseReceived", "OnResponse");
+            if (Environment.GetEnvironmentVariable("EO_FORWARD_IMAGES") != "0") SubscribeImages(type, instance);
+            else Log.Write("images disabled (EO_FORWARD_IMAGES=0)");
         }
 
         static void SubscribeImages(Type type, object instance)
@@ -478,7 +523,7 @@ namespace EoForward
                 {
                     Queue<Pending> q;
                     if (!pendingRequests.TryGetValue(apiname, out q)) pendingRequests[apiname] = q = new Queue<Pending>();
-                    q.Enqueue(new Pending { Post = post, Ticks = Stopwatch.GetTimestamp() });
+                    q.Enqueue(new Pending { Post = post, Ticks = Clock.Now() });
                     while (q.Count > 20) q.Dequeue();
                 }
             }
@@ -489,7 +534,7 @@ namespace EoForward
         {
             try
             {
-                long t0 = Stopwatch.GetTimestamp();
+                long t0 = Clock.Now();
                 string post = "";
                 lock (pendingRequests)
                 {
@@ -508,7 +553,7 @@ namespace EoForward
                     ? "svdata=" + body
                     : "svdata={\"api_result\":1,\"api_result_msg\":\"\\u6210\\u529f\",\"api_data\":" + body + "}";
                 string text = J.Payload("POST", "", "/kcsapi/" + apiname, "", post, svdata);
-                double prep = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                double prep = Clock.ElapsedMs(t0);
                 Log.Write("event " + apiname + " build " + prep.ToString("F1") + "ms");
                 api.Send(apiname, text, t0);
             }
