@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq.Expressions;
 using System.Net.WebSockets;
@@ -584,6 +585,20 @@ namespace EoForward
             return sb.ToString();
         }
 
+        /// <summary>
+        /// 観測儀が ResponseReceived に渡す値を、JSON の文字列にする。
+        /// ふつうは DynaJson の JsonObject (ToString が JSON になる) だが、api_data が文字列・数値・真偽値だけのときは、
+        /// その値そのもの (string / double / bool) が渡るので、ToString では JSON にならない。api_data が無い応答は null。
+        /// </summary>
+        internal static string ResponseJson(object data)
+        {
+            if (data == null) return "{}";
+            if (data is string) return J.Q((string)data);
+            if (data is bool) return (bool)data ? "true" : "false";
+            if (data is double) return ((double)data).ToString("R", CultureInfo.InvariantCulture);
+            return data.ToString();
+        }
+
         static void OnRequest(string apiname, object data)
         {
             try
@@ -617,7 +632,7 @@ namespace EoForward
                         if (q.Count > 0) post = q.Dequeue().Post;
                     }
                 }
-                string body = data == null ? "{}" : data.ToString();
+                string body = ResponseJson(data);
                 // ship2 などは、api_data ではなく、全体 (api_result を含む) が渡ってくる
                 string svdata = body.StartsWith("{\"api_result\"")
                     ? "svdata=" + body

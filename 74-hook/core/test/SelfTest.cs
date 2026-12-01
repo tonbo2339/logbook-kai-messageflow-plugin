@@ -37,6 +37,8 @@ static class SelfTest
         DeliveryTests().Wait();
         Console.WriteLine("Settings (ポートと、settings.ini の読み方)");
         SettingsTests(logDir);
+        Console.WriteLine("Hook.ResponseJson (観測儀が渡す値を JSON にする)");
+        ResponseJsonTests();
         Console.WriteLine("Log (5MB を超えたら、1 世代だけ残す)");
         LogRotationTest(logDir);
 
@@ -187,6 +189,17 @@ static class SelfTest
             Check(ImageTap.SeenCount == 0, "画像: つながったら、送り済みの一覧が空になる");
             Check(ImageTap.MarkSeen("/kcs2/resources/ship/full/0001.png?v=1"), "画像: 同じ画像を、もう一度送れる");
         }
+    }
+
+    static void ResponseJsonTests()
+    {
+        Check(Hook.ResponseJson(null) == "{}", "null (api_data が無い応答) は、空のオブジェクト");
+        Check(Hook.ResponseJson("a\"b") == Json.Serialize("a\"b"), "文字列は、引用符で囲んで、中を逃がす");
+        Check(Hook.ResponseJson(true) == "true" && Hook.ResponseJson(false) == "false", "真偽値は、小文字の true / false");
+        var saved = System.Threading.Thread.CurrentThread.CurrentCulture;
+        System.Threading.Thread.CurrentThread.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+        Check(Hook.ResponseJson(1.5) == "1.5" && Hook.ResponseJson(3.0) == "3", "数値は、小数点がカンマの地域設定でも、JSON の形");
+        System.Threading.Thread.CurrentThread.CurrentCulture = saved;
     }
 
     static void SettingsTests(string logDir)
