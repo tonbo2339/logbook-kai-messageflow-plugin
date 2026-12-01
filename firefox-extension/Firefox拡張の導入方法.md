@@ -2,7 +2,7 @@
 
 Firefox で遊ぶ艦これの通信を、航海日誌改の messageflow プラグインへ送る拡張機能です。[logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張の Firefox 版にあたります。非公式です。**DevTools を開く必要はありません。**
 
-> **アルファ版です。** 稼働テストまで済んでいます。現在、長時間運用のテストをしていただける~~人柱~~心優しい協力者を募集中です！ 不具合は [Issues](../../../issues) か [作者X](https://x.com/tonbo2339/) へお願いします。
+> **ベータ版です。** 機能はひととおり揃っていて、実際の艦これで動くことを確認しています。現在、長時間運用のテストをしていただける~~人柱~~心優しい協力者を募集中です！ 不具合は [Issues](../../../issues) か [作者X](https://x.com/tonbo2339/) へお願いします。
 
 ## 導入
 
