@@ -61,13 +61,15 @@ static class SelfTest
     static void QueueLimitTests()
     {
         // つながらないポート (9 = discard。何も待っていない) へ向けて、送信待ちだけを見る
-        var ch = new SockJsChannel("127.0.0.1", 9, "/api", 100, 10);
+        // 大きさは、メモリ上のバイト数 (文字数 × 2) で数える
+        var ch = new SockJsChannel("127.0.0.1", 9, "/api", 100, 20);
         ch.Send("a", "aaaa", 0);
         ch.Send("b", "bbbb", 0);
-        ch.Send("c", "cccc", 0); // 12 > 10: 古い aaaa を捨てる
-        Check(ch.QueueCount == 2 && ch.QueueBytes == 8, "大きさの上限を超えたら、古いものから捨てる");
+        ch.Send("c", "cccc", 0); // 24 > 20: 古い aaaa を捨てる
+        Check(ch.QueueCount == 2 && ch.QueueBytes == 16, "大きさの上限 (バイト) を超えたら、古いものから捨てる");
         ch.Send("d", new string('x', 50), 0);
-        Check(ch.QueueCount == 1 && ch.QueueBytes == 50, "1 件で上限を超えても、最新の 1 件は残す");
+        Check(ch.QueueCount == 1 && ch.QueueBytes == 100, "1 件で上限を超えても、最新の 1 件は残す");
+        Check(SockJsChannel.MaxRetryDelayMs <= 10000, "再接続の待ち時間は、10 秒まで");
 
         var ch2 = new SockJsChannel("127.0.0.1", 9, "/api", 3, 1024 * 1024);
         for (int i = 1; i <= 5; i++) ch2.Send("m" + i, "m" + i, 0);
@@ -81,8 +83,11 @@ static class SelfTest
         public readonly List<string> Received = new List<string>();
         public readonly List<string> Paths = new List<string>();
         readonly HttpListener listener = new HttpListener();
-        public FakeServer()
+        readonly bool silent;
+        /// <summary>silent: つないだあと、何も読まない (固まった航海日誌改の真似)。</summary>
+        public FakeServer(bool silent = false)
         {
+            this.silent = silent;
             var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             Port = ((IPEndPoint)probe.LocalEndpoint).Port;
@@ -110,6 +115,7 @@ static class SelfTest
                 var ws = wsc.WebSocket;
                 lock (Paths) Paths.Add(ctx.Request.Url.AbsolutePath);
                 await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes("o")), WebSocketMessageType.Text, true, CancellationToken.None);
+                if (silent) { await Task.Delay(Timeout.Infinite); return; }
                 var buf = new byte[1 << 16];
                 var sb = new StringBuilder();
                 while (ws.State == WebSocketState.Open)
@@ -136,6 +142,8 @@ static class SelfTest
         using (var server = new FakeServer())
         {
             var ch = new SockJsChannel("localhost", server.Port, "/api");
+            int openedCount = 0;
+            ch.Opened = () => Interlocked.Increment(ref openedCount);
             string big = new string('x', 3 * 1024 * 1024) + "終"; // 3MB (getData くらい)
             ch.Send("1", "one", 0);
             ch.Send("2", big, 0);
@@ -150,6 +158,32 @@ static class SelfTest
             }
             lock (server.Paths) Check(server.Paths.Count > 0 && System.Text.RegularExpressions.Regex.IsMatch(server.Paths[0], @"^/api/\d{3}/[0-9a-f]{8}/websocket$"), "つなぐ先のパスが、SockJS の形");
             Check(ch.QueueCount == 0 && ch.QueueBytes == 0, "送り終わったら、送信待ちが空になる");
+            Check(openedCount == 1, "つながったときに、Opened が 1 回呼ばれる");
+        }
+
+        // 航海日誌改が受け取らなくなったら、時間切れで切って、つなぎ直す
+        using (var server = new FakeServer(true))
+        {
+            var ch = new SockJsChannel("localhost", server.Port, "/api", 500, 1L << 30, 500);
+            ch.Send("big", new string('x', 32 * 1024 * 1024), 0); // 受け手が読まないと、途中で止まる大きさ
+            int paths = 0;
+            for (int i = 0; i < 160 && paths < 2; i++) { await Task.Delay(50); lock (server.Paths) paths = server.Paths.Count; }
+            Check(paths >= 2, "送るのが止まったら、時間切れで切って、つなぎ直す");
+            Check(ch.QueueCount == 1, "時間切れになったものは、捨てずに、送り待ちに残す");
+        }
+
+        // 画像の窓口がつながったら、送り済みの一覧を空にする (航海日誌改の再起動のあと、送り直せるように)
+        using (var server = new FakeServer())
+        {
+            ImageTap.ClearSeen();
+            ImageTap.MarkSeen("/kcs2/resources/ship/full/0001.png?v=1");
+            Check(ImageTap.SeenCount == 1, "画像: 送り済みとして覚える");
+            var img = new SockJsChannel("localhost", server.Port, "/image");
+            img.Opened = ImageTap.ClearSeen;
+            img.Start();
+            for (int i = 0; i < 100 && ImageTap.SeenCount > 0; i++) await Task.Delay(50);
+            Check(ImageTap.SeenCount == 0, "画像: つながったら、送り済みの一覧が空になる");
+            Check(ImageTap.MarkSeen("/kcs2/resources/ship/full/0001.png?v=1"), "画像: 同じ画像を、もう一度送れる");
         }
     }
 

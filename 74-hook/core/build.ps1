@@ -21,9 +21,10 @@ $failed = 0
 Push-Location $Out
 try {
     foreach ($job in $jobs) {
-        $args = @('-nologo', '-codepage:65001') + $job.Args | ForEach-Object { if ($_ -like '*.cs') { Join-Path $src $_ } else { $_ } }
+        # $args は PowerShell が自分で使う変数なので、別の名前にする
+        $cscArgs = @('-nologo', '-codepage:65001') + $job.Args | ForEach-Object { if ($_ -like '*.cs') { Join-Path $src $_ } else { $_ } }
         $before = if (Test-Path -LiteralPath $job.File) { (Get-Item -LiteralPath $job.File).LastWriteTime } else { $null }
-        $output = & $csc @args 2>&1 | Out-String
+        $output = & $csc @cscArgs 2>&1 | Out-String
         $built = (Test-Path -LiteralPath $job.File) -and ($null -eq $before -or (Get-Item -LiteralPath $job.File).LastWriteTime -gt $before)
         if ($LASTEXITCODE -eq 0 -and $built) {
             Write-Host "[成功] $($job.File) を作りました" -ForegroundColor Green

@@ -80,7 +80,8 @@ try {
     $shell = New-Object -ComObject WScript.Shell
     if (Test-Path -LiteralPath $linkPath) {
         $existing = $shell.CreateShortcut($linkPath)
-        if ($existing.Arguments -like "*$Folder*") {
+        # 引用符ごと、文字どおりに探す (-like だと、[ ] がパターンになる。引用符なしだと、C:\EO が C:\EO2 に一致する)
+        if ($existing.Arguments.IndexOf("`"$Folder`"", [StringComparison]::OrdinalIgnoreCase) -ge 0) {
             Ok "ショートカットは、すでにあります: $linkPath"
         } else {
             Warn "ショートカットが、別のフォルダーを指しています (そのままにします。作り直すなら、消してからもう一度): $linkPath"
