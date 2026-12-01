@@ -246,6 +246,78 @@ namespace EoForward
         }
     }
 
+    /// <summary>
+    /// 設定。環境変数があれば環境変数、なければ 74-hook\settings.ini (change-port.bat が書く)、どちらもなければ既定値。
+    /// settings.ini は「名前=値」の行 (port=8891、images=0)。; か # で始まる行は読み飛ばす。
+    /// </summary>
+    static class Settings
+    {
+        public const int DefaultPort = 8890;
+        static Dictionary<string, string> file;
+
+        /// <summary>settings.ini の場所。ログの出力先 (74-hook\core) の 1 つ上。</summary>
+        public static string FilePath()
+        {
+            string dir = (Environment.GetEnvironmentVariable("EO_HOOK_DIR") ?? Path.GetDirectoryName(typeof(Settings).Assembly.Location)).TrimEnd('\\');
+            return Path.Combine(Path.GetDirectoryName(dir) ?? dir, "settings.ini");
+        }
+
+        public static Dictionary<string, string> Parse(string text)
+        {
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in (text ?? "").Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == ';' || line[0] == '#') continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+            }
+            return values;
+        }
+
+        /// <summary>1〜65535 の整数なら true。</summary>
+        public static bool TryParsePort(string text, out int port)
+        {
+            return int.TryParse((text ?? "").Trim(), out port) && port >= 1 && port <= 65535;
+        }
+
+        /// <summary>値と、どこから読んだか (ログ用)。環境変数 → settings.ini の順。どちらにもなければ null。</summary>
+        public static string Get(string envName, string key, out string source)
+        {
+            string env = Environment.GetEnvironmentVariable(envName);
+            if (!string.IsNullOrEmpty(env)) { source = envName; return env; }
+            if (file == null)
+            {
+                file = new Dictionary<string, string>();
+                try { if (File.Exists(FilePath())) file = Parse(File.ReadAllText(FilePath())); }
+                catch (Exception e) { Log.Write("settings.ini: cannot read (" + e.Message + ")"); }
+            }
+            string value;
+            source = "settings.ini";
+            return file.TryGetValue(key, out value) ? value : null;
+        }
+
+        /// <summary>送り先のポート。おかしな値なら、既定値のまま (ログに書く)。</summary>
+        public static int Port()
+        {
+            string source;
+            string text = Get("EO_MESSAGEFLOW_PORT", "port", out source);
+            if (text == null) return DefaultPort;
+            int port;
+            if (TryParsePort(text, out port)) return port;
+            Log.Write("invalid port \"" + text + "\" in " + source + " (use " + DefaultPort + ")");
+            return DefaultPort;
+        }
+
+        /// <summary>画像・json も送るか (images=0 / EO_FORWARD_IMAGES=0 で、送らない)。</summary>
+        public static bool Images()
+        {
+            string source;
+            return Get("EO_FORWARD_IMAGES", "images", out source) != "0";
+        }
+    }
+
     static class Log
     {
         const long MaxBytes = 5 * 1024 * 1024;
@@ -371,9 +443,7 @@ namespace EoForward
 
         public Hook()
         {
-            int port = 8890;
-            string env = Environment.GetEnvironmentVariable("EO_MESSAGEFLOW_PORT");
-            if (!string.IsNullOrEmpty(env)) int.TryParse(env, out port);
+            int port = Settings.Port();
             api = new SockJsChannel("localhost", port, "/api");
             ImageTap.Init("localhost", port);
             Log.Write("hook loaded (" + Environment.Version + "), messageflow port " + port);
@@ -476,8 +546,8 @@ namespace EoForward
         {
             Subscribe(type, instance, "RequestReceived", "OnRequest");
             Subscribe(type, instance, "ResponseReceived", "OnResponse");
-            if (Environment.GetEnvironmentVariable("EO_FORWARD_IMAGES") != "0") SubscribeImages(type, instance);
-            else Log.Write("images disabled (EO_FORWARD_IMAGES=0)");
+            if (Settings.Images()) SubscribeImages(type, instance);
+            else Log.Write("images disabled (images=0 / EO_FORWARD_IMAGES=0)");
         }
 
         static void SubscribeImages(Type type, object instance)

@@ -23,3 +23,6 @@ Thumbs.db
 
 # 開発メモ (GitHub には上げない)
 DEVELOPMENT_NOTES.md
+
+# 七四式フックの設定 (74-hook\change-port.bat が書く)
+/74-hook/settings.ini

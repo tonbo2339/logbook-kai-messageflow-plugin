@@ -35,6 +35,8 @@ static class SelfTest
         QueueLimitTests();
         Console.WriteLine("SockJsChannel (偽のサーバーへの送信)");
         DeliveryTests().Wait();
+        Console.WriteLine("Settings (ポートと、settings.ini の読み方)");
+        SettingsTests(logDir);
         Console.WriteLine("Log (5MB を超えたら、1 世代だけ残す)");
         LogRotationTest(logDir);
 
@@ -185,6 +187,21 @@ static class SelfTest
             Check(ImageTap.SeenCount == 0, "画像: つながったら、送り済みの一覧が空になる");
             Check(ImageTap.MarkSeen("/kcs2/resources/ship/full/0001.png?v=1"), "画像: 同じ画像を、もう一度送れる");
         }
+    }
+
+    static void SettingsTests(string logDir)
+    {
+        var v = Settings.Parse("; comment\r\n# comment\r\n Port = 8891 \r\nimages=0\r\nbroken line\r\n=x\r\n");
+        Check(v.Count == 2 && v["port"] == "8891" && v["IMAGES"] == "0", "Parse: 名前=値 を読む (前後の空白・大文字小文字・コメント・壊れた行)");
+        int p;
+        Check(Settings.TryParsePort("8891", out p) && p == 8891, "ポート: 8891 は正しい");
+        Check(!Settings.TryParsePort("0", out p) && !Settings.TryParsePort("65536", out p) && !Settings.TryParsePort("88 90", out p) && !Settings.TryParsePort("", out p), "ポート: 0・65536・数字以外・空は、だめ");
+        Check(Settings.FilePath() == Path.Combine(Path.GetDirectoryName(logDir.TrimEnd('\\')), "settings.ini"), "settings.ini は、ログの出力先の 1 つ上");
+        Environment.SetEnvironmentVariable("EO_MESSAGEFLOW_PORT", "8892");
+        Check(Settings.Port() == 8892, "ポート: 環境変数があれば、それを使う");
+        Environment.SetEnvironmentVariable("EO_MESSAGEFLOW_PORT", "abc");
+        Check(Settings.Port() == Settings.DefaultPort, "ポート: おかしな値なら、既定の 8890 のまま (0 にならない)");
+        Environment.SetEnvironmentVariable("EO_MESSAGEFLOW_PORT", null);
     }
 
     static void LogRotationTest(string logDir)
