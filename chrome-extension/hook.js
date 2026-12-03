@@ -1,7 +1,7 @@
 // ゲームのページ (MAIN world) に入れるスクリプト。DevTools なしで、通信の中身を取る。
 //  - API (/kcsapi/): XMLHttpRequest と fetch をラップして、応答を読む (ページの動きは変えない)
 //  - 画像・json (/kcs2/...): PerformanceObserver で「読み込まれた URL」を知り、同じページから fetch し直す
-//    (同じページからなので HTTP キャッシュが効き、サーバーへ余計な通信をしない)
+//    (ブラウザのキャッシュからだけ取る。キャッシュに無ければ諦める。サーバーへは一切通信しない)
 // 取った内容は、relay.js (content script) との専用の通り道 (MessageChannel) で渡す。
 // window.postMessage で直接渡すと、ゲーム自身の message の受け手にも、毎回大きなデータ (getData は数 MB) が届くため。
 // window.postMessage を使うのは、通り道を作るときの小さな合図だけ。
@@ -165,7 +165,8 @@
 
   const transfer = async (url) => {
     const u = absolute(url);
-    const res = await originalFetch(u.href, { cache: 'force-cache' });
+    // only-if-cached: キャッシュに無ければ、サーバーへ取りに行かずに失敗する (同じオリジンのときだけ使える)
+    const res = await originalFetch(u.href, { cache: 'only-if-cached', mode: 'same-origin' });
     if (!res.ok) {
       return;
     }

@@ -81,7 +81,7 @@ flowchart LR
 ```
 
 1. **API の応答の写しを取る (`hook.js`)**: ゲームは API を `XMLHttpRequest` か `fetch` で呼びます。`hook.js` はこの 2 つを薄く包み、送った中身 (POST の本文) と、返ってきた応答 (`svdata=…`) の写しを取ります。ゲームには元の応答をそのまま渡すので、ゲームの動きは変わりません。
-2. **画像・json は、キャッシュから取り直す (`hook.js`)**: 画像は API と同じ関数を通らないことがあります。そこで、ブラウザの `PerformanceObserver` で「読み込まれた URL」を知り、同じページから `fetch` し直します。直前に読み込まれたものなので、ブラウザのキャッシュから出てきて、サーバーへの通信は増えません。対象は `/kcs2/resources/{ship,map,gauge}/` と `/kcs2/img/{common,duty,sally}/` だけで、同じ URL は 1 度だけ取ります。
+2. **画像・json は、キャッシュから取り直す (`hook.js`)**: 画像は API と同じ関数を通らないことがあります。そこで、ブラウザの `PerformanceObserver` で「読み込まれた URL」を知り、同じページから `fetch` し直します。取り直しは、ブラウザのキャッシュからだけ行います (`cache: 'only-if-cached'`)。キャッシュに無いものは取らずに諦めるので、サーバーへの通信は一切増えません。対象は `/kcs2/resources/{ship,map,gauge}/` と `/kcs2/img/{common,duty,sally}/` だけで、同じ URL は 1 度だけ取ります。
 3. **拡張機能の側へ渡す (`relay.js`)**: ゲームのページの中 (MAIN world) で動く `hook.js` は、拡張機能の機能 (`chrome.*`) を使えません。そこで `window.postMessage` で、同じページにいる `relay.js` (isolated world) へ渡します。`relay.js` は決まった目印の付いたメッセージだけを受け取り、`chrome.runtime.sendMessage` で service worker へ転送します。
 4. **航海日誌改へ送る (`background.js`)**: 元の Chrome 拡張と同じ形の JSON に組み立て、種類ごとに `/api` `/image` `/imageJson` の 3 本の WebSocket (SockJS の形) で送ります。航海日誌改からは、元の拡張から届いたのと区別がつかないので、プラグインは変えずに済みます。
 
