@@ -3,6 +3,10 @@
   "name": "logbook-messageflow-fff",
   "version": "0.2.0",
   "description": "艦これの通信 (API・画像) を、航海日誌改の messageflow へ送ります (Firefox 版)",
+  "icons": {
+    "48": "icons/icon48.png",
+    "96": "icons/icon96.png"
+  },
   "browser_specific_settings": {
     "gecko": {
       "id": "logbook-messageflow-for-firefox@messageFlowFFF",
@@ -24,7 +28,11 @@
     "page": "background.html"
   },
   "browser_action": {
-    "default_title": "logbook-messageflow-fff"
+    "default_title": "logbook-messageflow-fff",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
   },
   "options_ui": {
     "page": "options.html",

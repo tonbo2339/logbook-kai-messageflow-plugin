@@ -103,3 +103,5 @@ Firefox はブラウザの中で暗号を解いたあとの中身を渡すので
 ## ライセンス
 
 MIT。送る JSON の形・受け口の使い方は、[logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) (MIT, sakura0689) に倣っています。
+
+アイコンは、[ICOOON MONO](https://icooon-mono.com/) の「船のアイコン1」を加工して使っています。

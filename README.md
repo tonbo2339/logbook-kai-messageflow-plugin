@@ -96,7 +96,7 @@ mvn package
 - [logbook-kai](https://github.com/sakura0689/logbook-kai) — sanaehirotaka, sakura0689
 - [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) — sakura0689
 
-上の 2 つのプロジェクトはどちらも MIT ライセンスで公開されており、このプラグインはそれぞれのソースコードを移植・改変して作っています。実装は Anthropic の AI アシスタント [Claude](https://claude.ai) の助けを借りています。
+上の 2 つのプロジェクトはどちらも MIT ライセンスで公開されており、このプラグインはそれぞれのソースコードを移植・改変して作っています。Chrome 拡張と Firefox 拡張のアイコンは、[ICOOON MONO](https://icooon-mono.com/) の素材を加工して使っています。実装は Anthropic の AI アシスタント [Claude](https://claude.ai) の助けを借りています。
 
 ## ライセンス
 
