@@ -2,7 +2,9 @@
 //  - API (/kcsapi/): XMLHttpRequest と fetch をラップして、応答を読む (ページの動きは変えない)
 //  - 画像・json (/kcs2/...): PerformanceObserver で「読み込まれた URL」を知り、同じページから fetch し直す
 //    (同じページからなので HTTP キャッシュが効き、サーバーへ余計な通信をしない)
-// 取った内容は window.postMessage で relay.js (content script) へ渡す。
+// 取った内容は、relay.js (content script) との専用の通り道 (MessageChannel) で渡す。
+// window.postMessage で直接渡すと、ゲーム自身の message の受け手にも、毎回大きなデータ (getData は数 MB) が届くため。
+// window.postMessage を使うのは、通り道を作るときの小さな合図だけ。
 (() => {
   'use strict';
   if (window.__kcCaptureInstalled) {
@@ -11,9 +13,49 @@
   window.__kcCaptureInstalled = true;
 
   const TAG = '__kc_capture__';
+
+  // ---- relay.js との通り道 ----
+  // hook.js と relay.js は、どちらが先に動くか決まっていない。
+  //  - hook.js は、動き始めたときに通り道 (port) を 1 つ送る
+  //  - relay.js は、動き始めたときに 'hello' を送る。hook.js は、それを受けたら、もう 1 つ送る
+  // relay.js が 'ack' を返した通り道を使う。それまでの分は、ためておく。
+  let port = null;
+  const waiting = [];
+  const MAX_WAITING = 300;
+
+  const offerPort = () => {
+    const channel = new MessageChannel();
+    const mine = channel.port1;
+    mine.onmessage = (event) => {
+      if (event.data === 'ack') {
+        port = mine;
+        while (waiting.length > 0) {
+          port.postMessage(waiting.shift());
+        }
+      }
+    };
+    window.postMessage({ [TAG]: true, type: 'port' }, '*', [channel.port2]);
+  };
+
+  window.addEventListener('message', (event) => {
+    const data = event.data;
+    if (event.source === window && data && data[TAG] === true && data.type === 'hello') {
+      offerPort();
+    }
+  });
+  offerPort();
+
   const post = (kind, data) => {
     try {
-      window.postMessage(Object.assign({ [TAG]: true, kind }, data), '*');
+      const message = Object.assign({ kind }, data);
+      if (port) {
+        port.postMessage(message);
+      } else {
+        waiting.push(message);
+        if (waiting.length > MAX_WAITING) {
+          waiting.shift();
+        }
+      }
     } catch (e) {
       // 取れなくてもゲームは止めない
     }

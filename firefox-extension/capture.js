@@ -57,6 +57,10 @@ export function concat(chunks) {
 }
 
 export function toBase64(bytes) {
+  // 新しい Firefox (133 以降) には、組み込みの速い変換がある
+  if (typeof bytes.toBase64 === 'function') {
+    return bytes.toBase64();
+  }
   let binary = '';
   const STEP = 0x8000;
   for (let i = 0; i < bytes.length; i += STEP) {

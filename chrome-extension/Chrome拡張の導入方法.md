@@ -85,14 +85,6 @@ flowchart LR
 3. **拡張機能の側へ渡す (`relay.js`)**: ゲームのページの中 (MAIN world) で動く `hook.js` は、拡張機能の機能 (`chrome.*`) を使えません。そこで `window.postMessage` で、同じページにいる `relay.js` (isolated world) へ渡します。`relay.js` は決まった目印の付いたメッセージだけを受け取り、`chrome.runtime.sendMessage` で service worker へ転送します。
 4. **航海日誌改へ送る (`background.js`)**: 元の Chrome 拡張と同じ形の JSON に組み立て、種類ごとに `/api` `/image` `/imageJson` の 3 本の WebSocket (SockJS の形) で送ります。航海日誌改からは、元の拡張から届いたのと区別がつかないので、プラグインは変えずに済みます。
 
-#### 元の Chrome 拡張との違い
-
-元の拡張は、DevTools の機能 (`chrome.devtools.network`) で、ブラウザが受け取った通信を外から読みます。この機能は DevTools が開いているあいだしか動かないので、F12 が要ります。この拡張は、ゲームのページの中から読むので、DevTools は要りません。その代わり、ゲームが「API を XHR か fetch で呼ぶ」作りに頼っています。
-
-#### HTTPS でも読める理由
-
-航海日誌改そのものは、ブラウザとサーバーのあいだに立つプロキシです。HTTPS では通信が暗号化されているので、あいだに立っても中身は読めません。ブラウザの中なら、暗号が解かれたあとの中身が見えます。messageflow の送り手は、どれもこの「ブラウザ (またはそれを抱えるアプリ) の中で読む」方式です。ほかの送り手の読み方は、リポジトリの [README](../README.md#送り手のしくみ) にまとめています。
-
 #### ファイル
 
 | ファイル | 役割 |

@@ -91,7 +91,20 @@ browser.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-const FILTER = { urls: ['*://*.kancolle-server.com/*'] };
+// 割り込む (blocking) のは、送る対象の URL だけにする。艦これのほかの通信 (音・スクリプト・対象外の画像) は、待たせない。
+// classify() の対象 (capture.js の RESOURCE と /kcsapi/) と同じ範囲にすること。
+const HOST = '*://*.kancolle-server.com';
+const FILTER = {
+  urls: [
+    `${HOST}/kcsapi/*`,
+    `${HOST}/kcs2/resources/ship/*`,
+    `${HOST}/kcs2/resources/map/*`,
+    `${HOST}/kcs2/resources/gauge/*`,
+    `${HOST}/kcs2/img/common/*`,
+    `${HOST}/kcs2/img/duty/*`,
+    `${HOST}/kcs2/img/sally/*`,
+  ],
+};
 
 // requestId → { method, postData, status }
 const pending = new Map();
