@@ -6,7 +6,7 @@
 
 > 非公式のツールです。艦これの運営、航海日誌改、七四式電子観測儀の作者とは関係ありません。
 
-最終更新: 2026-12-01
+最終更新: 2026-12-03
 
 ## 構成
 
@@ -49,6 +49,28 @@ Chrome / Edge で遊ぶ人は、元の [logbook-kai-messageflow](https://github.
 通信の送り手 (Firefox 拡張・七四式フック) の手順は、それぞれのフォルダーの「導入方法」にあります。航海日誌改、Firefox、七四式そのものの導入は、各アプリの公式の手順を参照してください。
 
 プラグイン側のポート番号を既定 (8890) から変えたときは、送り手側も同じ値に合わせてください (Firefox 拡張は設定画面、七四式フックは `74-hook\change-port.bat`)。
+
+## 送り手のしくみ
+
+航海日誌改そのものは、ブラウザとサーバーのあいだに立つプロキシです。艦これは HTTPS で通信するので、あいだに立っても中身は読めません。そこで、messageflow の送り手は、どれも**暗号が解かれたあとの中身を、ブラウザ (またはそれを抱えるアプリ) の中で読み**、同じ形の JSON にして、messageflow の `/api` `/image` `/imageJson` へ WebSocket (SockJS の形) で送ります。違うのは、どこで読むかだけです。
+
+```mermaid
+flowchart LR
+  S["艦これのサーバー"] <-->|"HTTPS"| R
+  subgraph R["読む場所 (送り手ごとに違う)"]
+    direction TB
+    A["元の Chrome 拡張<br>DevTools の通信の記録"]
+    B["Firefox 拡張<br>応答が流れる途中"]
+    C["七四式フック<br>観測儀が解読した結果"]
+  end
+  R -->|"同じ形の JSON<br>WebSocket"| L["messageflow プラグイン<br>(航海日誌改の中)"]
+```
+
+| 送り手 | どこで読むか | 読み方 | DevTools | 気をつけること |
+|---|---|---|---|---|
+| 元の Chrome 拡張 ([logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)) | DevTools | `chrome.devtools.network.onRequestFinished` で、ブラウザが受け取り終えた通信を読む | 要る (F12 を開いたまま) | DevTools を閉じると送れない |
+| [Firefox 拡張](./firefox-extension/Firefox拡張の導入方法.md#仕組み) | ブラウザの通信の層 | `webRequest.filterResponseData` で、応答がページに届く途中に割り込み、写しを取ってそのまま渡す (Firefox だけの機能) | 要らない | Firefox で遊ぶ必要がある |
+| [七四式フック](./74-hook/七四式フックの導入方法.md#しくみ) | 七四式電子観測儀のプロセスの中 | 観測儀の `APIObserver` のイベント (API) と、内蔵プロキシの `BeforeResponse` (画像・json) を購読する | 要らない | 観測儀の内部の名前に頼るので、観測儀の更新で使えなくなることがある |
 
 ## ビルド
 

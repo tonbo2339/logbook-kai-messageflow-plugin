@@ -55,7 +55,23 @@ Firefox で遊ぶ艦これの通信を、航海日誌改の messageflow プラ�
 
 ### 仕組み
 
-`webRequest.filterResponseData` で、艦これの応答 (API・画像・json) を、ページには手を入れずに読み、SockJS の WebSocket の形で messageflow の `/api` `/image` `/imageJson` へ送ります。送る JSON の形は、元の Chrome 拡張と同じです。
+Firefox の拡張機能だけが使える `webRequest.filterResponseData` で、サーバーからの応答がゲームのページに届く途中に割り込み、流れてくる中身の写しを取ります。ゲームのページには手を入れません。
+
+```mermaid
+flowchart LR
+  subgraph X["Firefox"]
+    F["filterResponseData<br>(background.js)"] -->|"① 中身をそのまま渡す"| G["ゲームのページ"]
+    F -->|"② 写しをためる"| B["background.js"]
+  end
+  S["艦これのサーバー"] -->|"HTTPS の応答"| F
+  B -->|"③ WebSocket"| L["航海日誌改<br>messageflow :8890<br>/api・/image・/imageJson"]
+```
+
+1. **応答の途中に割り込む**: `webRequest.onBeforeRequest` で、`*.kancolle-server.com` への通信のうち、API (`/kcsapi/`) と対象の画像・json (`/kcs2/resources/{ship,map,gauge}/`、`/kcs2/img/{common,duty,sally}/`) にだけ、`filterResponseData` を付けます。POST の本文 (`requestBody`) も、ここで控えます。
+2. **写しを取って、そのまま渡す**: 応答の中身は少しずつ (`ondata`) 流れてきます。そのたびに写しをためて、元のデータはそのままゲームへ渡します (`filter.write`)。流れ終わったら (`onstop`)、ためた写しをつなげて 1 件にします。応答の状態 (200 など) は `onHeadersReceived` で受け取ります。
+3. **航海日誌改へ送る**: 状態が 2xx で中身が空でなければ、元の Chrome 拡張と同じ形の JSON にして、SockJS の WebSocket の形で `/api` `/image` `/imageJson` へ送ります。
+
+Firefox はブラウザの中で暗号を解いたあとの中身を渡すので、HTTPS でも読めます。ページの中のスクリプトに頼らないので、ゲームの作り (XHR か fetch か) に左右されません。ほかの送り手の読み方は、リポジトリの [README](../README.md#送り手のしくみ) にまとめています。
 
 | ファイル | 役割 |
 |---|---|
