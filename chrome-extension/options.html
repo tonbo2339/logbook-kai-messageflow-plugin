@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>logbook-messageflow-chrome の設定</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; max-width: 32em; }
+    label { display: block; margin: 12px 0 4px; font-weight: bold; }
+    input { width: 8em; padding: 4px; font-size: 1em; }
+    button { margin-left: 8px; padding: 4px 12px; font-size: 1em; }
+    #msg { margin-top: 12px; min-height: 1.5em; }
+    .ok { color: #2e7d32; }
+    .ng { color: #c62828; }
+    small { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>logbook-messageflow-chrome</h1>
+  <label for="port">messageflow のポート番号</label>
+  <input id="port" type="number" min="1" max="65535" step="1">
+  <button id="save" type="button">保存</button>
+  <button id="reset" type="button">既定 (8890) に戻す</button>
+  <div id="msg" role="status"></div>
+  <p><small>航海日誌改の messageflow の設定のポート番号と同じ値にします (既定は 8890)。保存すると、すぐにつなぎ直します。</small></p>
+  <script src="options.js"></script>
+</body>
+</html>

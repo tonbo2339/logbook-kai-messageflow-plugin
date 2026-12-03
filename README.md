@@ -13,10 +13,11 @@
 | フォルダー | 内容 |
 |---|---|
 | [`plugin/`](./plugin) | 航海日誌改のプラグイン本体 (messageflow サーバー) |
+| [`chrome-extension/`](./chrome-extension) ([導入方法](./chrome-extension/Chrome拡張の導入方法.md)) | Chrome / Edge から messageflow へ通信を送る拡張機能 (DevTools 不要) |
 | [`firefox-extension/`](./firefox-extension) ([導入方法](./firefox-extension/Firefox拡張の導入方法.md)) | Firefox から messageflow へ通信を送る拡張機能 (DevTools 不要) |
 | [`74-hook/`](./74-hook) ([導入方法](./74-hook/七四式フックの導入方法.md)) | 七四式電子観測儀 (岩川版・EN 版) から messageflow へ通信を送るフック |
 
-Chrome / Edge で遊ぶ人は、元の [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張を使ってください (このリポジトリに Chrome 版はありません)。
+Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を開かずに使える) と、元の [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張 (F12 の DevTools を開いて使う) の、どちらでも使えます。
 
 どれか 1 つを選んで、プラグインと組み合わせます。**送り手は同時に 2 つ使わないでください** (二重に送ってしまいます)。
 
@@ -46,9 +47,9 @@ Chrome / Edge で遊ぶ人は、元の [logbook-kai-messageflow](https://github.
 
 ## 送り手の導入
 
-通信の送り手 (Firefox 拡張・七四式フック) の手順は、それぞれのフォルダーの「導入方法」にあります。航海日誌改、Firefox、七四式そのものの導入は、各アプリの公式の手順を参照してください。
+通信の送り手 (Chrome 拡張・Firefox 拡張・七四式フック) の手順は、それぞれのフォルダーの「導入方法」にあります。航海日誌改、ブラウザ、七四式そのものの導入は、各アプリの公式の手順を参照してください。
 
-プラグイン側のポート番号を既定 (8890) から変えたときは、送り手側も同じ値に合わせてください (Firefox 拡張は設定画面、七四式フックは `74-hook\change-port.bat`)。
+プラグイン側のポート番号を既定 (8890) から変えたときは、送り手側も同じ値に合わせてください (Chrome 拡張と Firefox 拡張は設定画面、七四式フックは `74-hook\change-port.bat`)。
 
 ## 送り手のしくみ
 
@@ -60,6 +61,7 @@ flowchart LR
   subgraph R["読む場所 (送り手ごとに違う)"]
     direction TB
     A["元の Chrome 拡張<br>DevTools の通信の記録"]
+    D["Chrome 拡張 (このリポジトリ)<br>ゲームのページの中"]
     B["Firefox 拡張<br>応答が流れる途中"]
     C["七四式フック<br>観測儀が解読した結果"]
   end
@@ -69,6 +71,7 @@ flowchart LR
 | 送り手 | どこで読むか | 読み方 | DevTools | 気をつけること |
 |---|---|---|---|---|
 | 元の Chrome 拡張 ([logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)) | DevTools | `chrome.devtools.network.onRequestFinished` で、ブラウザが受け取り終えた通信を読む | 要る (F12 を開いたまま) | DevTools を閉じると送れない |
+| [Chrome 拡張](./chrome-extension/Chrome拡張の導入方法.md#仕組み) (このリポジトリ) | ゲームのページの中 | ページに入れたスクリプトが、ゲームの `XMLHttpRequest` / `fetch` を包んで API の応答の写しを取る。画像・json は、読み込まれた URL をキャッシュから取り直す | 要らない | ゲームが API を XHR か fetch で呼ぶ作りに頼る。入れた・更新したあとは、艦これのタブを読み込み直す |
 | [Firefox 拡張](./firefox-extension/Firefox拡張の導入方法.md#仕組み) | ブラウザの通信の層 | `webRequest.filterResponseData` で、応答がページに届く途中に割り込み、写しを取ってそのまま渡す (Firefox だけの機能) | 要らない | Firefox で遊ぶ必要がある |
 | [七四式フック](./74-hook/七四式フックの導入方法.md#しくみ) | 七四式電子観測儀のプロセスの中 | 観測儀の `APIObserver` のイベント (API) と、内蔵プロキシの `BeforeResponse` (画像・json) を購読する | 要らない | 観測儀の内部の名前に頼るので、観測儀の更新で使えなくなることがある |
 
@@ -89,7 +92,7 @@ mvn package
 
 ## クレジット
 
-- 本プラグイン、Firefox 拡張、七四式フック — tonbo
+- 本プラグイン、Chrome 拡張、Firefox 拡張、七四式フック — tonbo
 - [logbook-kai](https://github.com/sakura0689/logbook-kai) — sanaehirotaka, sakura0689
 - [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) — sakura0689
 
