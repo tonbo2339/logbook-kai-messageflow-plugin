@@ -113,7 +113,8 @@ flowchart LR
 
 最終確認日: 2026-12-03
 
-- 実機 (2026-12-03、Chrome 158、航海日誌改 24.0.2 + messageflow プラグイン 2.0.1.1): DevTools を開かずに、API (`api_start2/getData` 約 2.7MB、`api_port/port`、編成の変更 `api_req_hensei/change` など)・画像・json が航海日誌改に届き、編成の変更が反映されることを確認。バッジの `✓` も確認。
+- 実機 (2026-12-03、Chrome 158.0.8127.107、航海日誌改 24.0.2 + messageflow プラグイン 2.0.1.1): 専用の通り道 (MessageChannel)・画像のキャッシュだけからの取り直しに変えたあとの版で、普通に使用できることを確認 (API・画像・json が届く)。
+- 実機 (2026-12-03、Chrome 158.0.8127.36、同じ航海日誌改): DevTools を開かずに、API (`api_start2/getData` 約 2.7MB、`api_port/port`、編成の変更 `api_req_hensei/change` など)・画像・json が航海日誌改に届き、編成の変更が反映されることを確認。バッジの `✓` も確認。
 - 自動テスト: 本物の Chrome (headless・一時プロファイル) に読み込み、試験用の艦これのページと偽の messageflow で、API・画像・json が届くこと、同じ画像をサーバーへ二重に取りにいかないことを確認。
 
 まだ確認していないこと: 長時間の運用、出撃・戦闘中の動き、Edge、設定画面からのポート番号の変更、一時停止と再開。
