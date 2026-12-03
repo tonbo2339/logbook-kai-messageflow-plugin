@@ -71,7 +71,7 @@ flowchart LR
 | 送り手 | どこで読むか | 読み方 | DevTools | 気をつけること |
 |---|---|---|---|---|
 | 元の Chrome 拡張 ([logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)) | DevTools | `chrome.devtools.network.onRequestFinished` で、ブラウザが受け取り終えた通信を読む | 要る (F12 を開いたまま) | DevTools を閉じると送れない |
-| [Chrome 拡張](./chrome-extension/Chrome拡張の導入方法.md#仕組み) (このリポジトリ) | ゲームのページの中 | ページに入れたスクリプトが、ゲームの `XMLHttpRequest` / `fetch` を包んで API の応答の写しを取る。画像・json は、読み込まれた URL をキャッシュから取り直す | 要らない | ゲームが API を XHR か fetch で呼ぶ作りに頼る。入れた・更新したあとは、艦これのタブを読み込み直す |
+| [Chrome 拡張](./chrome-extension/Chrome拡張の導入方法.md#仕組み) (このリポジトリ) | ゲームのページの中 | ページに入れたスクリプトが、ゲームの `XMLHttpRequest` / `fetch` を包んで API の応答の写しを取る。画像・json は、読み込まれた URL をキャッシュから取り直す | 要らない | ゲームのページの中にスクリプトを入れる方式 (ページからは気づける)。ゲームが API を XHR か fetch で呼ぶ作りに頼る。入れた・更新したあとは、艦これのタブを読み込み直す |
 | [Firefox 拡張](./firefox-extension/Firefox拡張の導入方法.md#仕組み) | ブラウザの通信の層 | `webRequest.filterResponseData` で、応答がページに届く途中に割り込み、写しを取ってそのまま渡す (Firefox だけの機能) | 要らない | Firefox で遊ぶ必要がある |
 | [七四式フック](./74-hook/七四式フックの導入方法.md#しくみ) | 七四式電子観測儀のプロセスの中 | 観測儀の `APIObserver` のイベント (API) と、内蔵プロキシの `BeforeResponse` (画像・json) を購読する | 要らない | 観測儀の内部の名前に頼るので、観測儀の更新で使えなくなることがある |
 
