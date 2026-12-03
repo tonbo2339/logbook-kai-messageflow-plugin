@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "logbook-messageflow-fff",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "艦これの通信 (API・画像) を、航海日誌改の messageflow へ送ります (Firefox 版)",
   "icons": {
     "48": "icons/icon48.png",
