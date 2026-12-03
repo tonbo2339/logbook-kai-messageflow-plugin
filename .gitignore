@@ -28,3 +28,4 @@ DEVELOPMENT_NOTES.md
 /74-hook/settings.ini
 chrome-extension/dist/
 firefox-extension/dist/
+74-hook/dist/
