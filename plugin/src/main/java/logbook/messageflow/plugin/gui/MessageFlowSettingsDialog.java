@@ -86,10 +86,10 @@ public final class MessageFlowSettingsDialog {
         });
 
         // ペアリングに対応していない送り手 (元の DevTools 拡張など) からも受け付けるか。既定は ON
-        CheckBox acceptUnpairedCheck = new CheckBox("ペアリングキーを使わない送り手からも受け取る (元の DevTools 拡張など)");
+        CheckBox acceptUnpairedCheck = new CheckBox("ペアリングキーを使わない送り手からも受け取る");
         acceptUnpairedCheck.setSelected(config.isAcceptUnpairedSenders());
         Label acceptUnpairedNote = new Label(
-                "すべての送り手にペアリングキーを入力したら、OFF にしてください。OFF にすると、キーで確認できた送り手からだけ受け取ります。");
+                "元の DevTools 拡張などのための設定です。すべての送り手にペアリングキーを入力したら、OFF にしてください (OFF にすると、キーを使わない送り手は切断されます)。");
         acceptUnpairedNote.setWrapText(true);
         acceptUnpairedNote.setStyle("-fx-font-size: 11px;");
 
