@@ -20,7 +20,7 @@ import logbook.messageflow.queue.ImageJsonConsumer;
 import logbook.messageflow.queue.QueueHolder;
 import logbook.messageflow.queue.QueueName;
 import logbook.messageflow.web.MessageFlowWebAppConfig;
-import logbook.messageflow.web.SockJsTransportFilter;
+import logbook.messageflow.web.RequestPathFilter;
 import logbook.plugin.lifecycle.StartUp;
 
 /**
@@ -127,8 +127,8 @@ public class MessageFlowServerStartUp implements StartUp {
 
         ServletContextHandler contextHandler = new ServletContextHandler(ServletContextHandler.SESSIONS);
         contextHandler.setContextPath("/");
-        // SockJS の受け口へは WebSocket の接続だけを通す (HTTP の送り方は本文の大きさの上限が効かない。SockJsTransportFilter)
-        contextHandler.addFilter(new org.eclipse.jetty.servlet.FilterHolder(new SockJsTransportFilter()), "/*",
+        // 受け付けるパスを決まった形だけにする (SockJS は WebSocket の接続だけ・ServerController のゲームのパス。RequestPathFilter)
+        contextHandler.addFilter(new org.eclipse.jetty.servlet.FilterHolder(new RequestPathFilter()), "/*",
                 java.util.EnumSet.of(javax.servlet.DispatcherType.REQUEST));
 
         // 重要: SpringのWebSocket機能(JettyRequestUpgradeStrategy)は、

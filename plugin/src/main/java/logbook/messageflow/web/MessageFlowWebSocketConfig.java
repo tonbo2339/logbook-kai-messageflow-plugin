@@ -86,7 +86,7 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
 
     /**
      * 1 つの受け口を登録する。
-     * SockJS の HTTP の送り方 (xhr_send など。本文の大きさの上限が効かない) は、SockJsTransportFilter で止める
+     * SockJS の HTTP の送り方 (xhr_send など。本文の大きさの上限が効かない) は、RequestPathFilter で止める
      * (setTransportHandlers で WebSocket だけにすると、ServletContext が WebSocket の部品に渡らなくなるため、使わない)。
      */
     private static void register(WebSocketHandlerRegistry registry, org.springframework.web.socket.WebSocketHandler handler,
