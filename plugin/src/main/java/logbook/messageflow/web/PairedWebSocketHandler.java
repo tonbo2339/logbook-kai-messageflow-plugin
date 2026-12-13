@@ -34,6 +34,7 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちが 1 秒より古ければ、それを閉じて新しい接続を受け付ける
  * (キーの無いプログラムが確認待ちで埋めても、送り手は入れるように)。どれも 1 秒より新しければ、新しい接続のほうを断る
  * (確認待ちを素早く回し続けても、確認の途中の送り手を追い出せないように)</li>
+ * <li>ペアリングなしで受け付けた接続は MAX_LEGACY_SESSIONS 本まで。超えたら、新しい接続のほうを断る</li>
  * <li>証明は、接続を受けたポートと受け口 (path) に結びつける ({@link PairingHandshake})</li>
  * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続と、
  * ペアリングに対応していない送り手として受け付けた接続 (最初のメッセージのあと) を数える</li>
@@ -62,6 +63,13 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      * 確認の途中の送り手を追い出せないように。差分レビュー 2026-12-13)。
      */
     static final long MIN_EVICT_AGE_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /**
+     * ペアリングなしで受け付けた接続の数の上限 (3 つの受け口の合計)。送り手は 1 つにつき 3 本なので、4 つ分。
+     * 受け付けたあとは確認待ちから外れるので、別に数える (キーの無いプログラムが、受け付けられた接続を大量に持ち続けないように。
+     * 差分レビュー 2026-12-13)。超えたら、新しい接続のほうを断る
+     */
+    static final int MAX_LEGACY_SESSIONS = 12;
+    private static final AtomicInteger LEGACY_SESSIONS = new AtomicInteger();
     /** 確認待ちの接続と、できた時刻 (System.nanoTime。古い順)。PENDING_SESSIONS で同期する */
     private static final Map<WebSocketSession, Long> PENDING_SESSIONS = new LinkedHashMap<>();
 
@@ -76,6 +84,8 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private static final String ATTR_LABEL = PairedWebSocketHandler.class.getName() + ".label";
     /** この接続を受け持つハンドラー (closeUnpaired が、そのハンドラーの時間切れを付けるため) */
     private static final String ATTR_HANDLER = PairedWebSocketHandler.class.getName() + ".handler";
+    /** ペアリングなしで受け付けた接続 (LEGACY_SESSIONS に数えた) の印。閉じたときに数を戻す */
+    private static final String ATTR_LEGACY = PairedWebSocketHandler.class.getName() + ".legacy";
 
     /** 確認が済んだあとのメッセージを渡す先 */
     @FunctionalInterface
@@ -248,6 +258,10 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
             logger.info(this.label + " の送り手を確認しました: " + session.getId());
             break;
         case LEGACY:
+            if (!admitLegacy(session)) {
+                reject(session, "ペアリングなしの接続が多すぎます");
+                break;
+            }
             countSession(session);
             logger.info(this.label + " の送り手を、ペアリングなしで受け付けました (ペアリングに対応していない送り手): " + session.getId());
             this.payloadHandler.handle(session, message);
@@ -265,6 +279,9 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
         OPEN_SESSIONS.remove(session);
         cancelTimeout(session);
+        if (session.getAttributes().remove(ATTR_LEGACY) != null) {
+            LEGACY_SESSIONS.decrementAndGet();
+        }
         AtomicInteger phase = phaseOf(session);
         int before = phase != null ? phase.getAndSet(PHASE_CLOSED) : PHASE_CLOSED;
         if (before == PHASE_PENDING) {
@@ -283,6 +300,21 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
             removePending(session);
             this.status.increment();
         }
+    }
+
+    /** ペアリングなしの接続の上限の中なら、数えて印を付ける。上限なら false (数えない) */
+    private static boolean admitLegacy(WebSocketSession session) {
+        if (LEGACY_SESSIONS.incrementAndGet() > MAX_LEGACY_SESSIONS) {
+            LEGACY_SESSIONS.decrementAndGet();
+            return false;
+        }
+        session.getAttributes().put(ATTR_LEGACY, Boolean.TRUE);
+        return true;
+    }
+
+    /** ペアリングなしで受け付けた接続の数 (テスト用) */
+    static int legacySessions() {
+        return LEGACY_SESSIONS.get();
     }
 
     /** 確認待ちの接続の数 (テスト用) */

@@ -156,6 +156,40 @@ class PairedWebSocketHandlerTest {
     }
 
     @Test
+    void legacySessionsAreCapped() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, true);
+        int before = PairedWebSocketHandler.legacySessions();
+        List<FakeSession> admitted = new java.util.ArrayList<>();
+        for (int i = before; i < PairedWebSocketHandler.MAX_LEGACY_SESSIONS; i++) {
+            FakeSession s = new FakeSession(handler);
+            handler.afterConnectionEstablished(s);
+            handler.handleTextMessage(s, new TextMessage(PAYLOAD));
+            assertTrue(s.isOpen(), "上限までは受け付ける");
+            admitted.add(s);
+        }
+        this.delivered.clear();
+        FakeSession over = new FakeSession(handler);
+        handler.afterConnectionEstablished(over);
+        handler.handleTextMessage(over, new TextMessage(PAYLOAD));
+        assertEquals(CloseStatus.POLICY_VIOLATION, over.closeStatus, "上限を超えた新しい接続は断る");
+        assertTrue(this.delivered.isEmpty(), "断った接続の payload は受け取らない");
+        assertEquals(PairedWebSocketHandler.MAX_LEGACY_SESSIONS, PairedWebSocketHandler.legacySessions());
+
+        admitted.get(0).close(CloseStatus.NORMAL);
+        FakeSession next = new FakeSession(handler);
+        handler.afterConnectionEstablished(next);
+        handler.handleTextMessage(next, new TextMessage(PAYLOAD));
+        assertTrue(next.isOpen(), "1 本閉じたら、また受け付ける");
+        next.close(CloseStatus.NORMAL);
+        for (FakeSession s : admitted) {
+            if (s.isOpen()) {
+                s.close(CloseStatus.NORMAL);
+            }
+        }
+        assertEquals(before, PairedWebSocketHandler.legacySessions(), "閉じたら数を戻す");
+    }
+
+    @Test
     void failedHelloNeverFallsBackToLegacy() throws Exception {
         PairedWebSocketHandler handler = handler(10_000, true);
         // 形の違う hello (nonce が 15 バイト)
