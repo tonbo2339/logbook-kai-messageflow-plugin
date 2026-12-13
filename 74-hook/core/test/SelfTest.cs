@@ -76,8 +76,10 @@ static class SelfTest
     {
         const string cn = "AAAAAAAAAAAAAAAAAAAAAA", sn = "AQEBAQEBAQEBAQEBAQEBAQ";
         Check(TestKey != null && TestKey.Length == 32 && TestKey[0] == 0 && TestKey[31] == 31, "キー: 43 文字を 32 バイトに読む");
-        Check(Pairing.Encode(Pairing.ServerProof(TestKey, cn, sn)) == "kKidZ3YBpPA7fWPyMOcmGoQsu45B_uieoDA637bb6xE", "プラグインの証明の計算が、Java・lib.js と同じ");
-        Check(Pairing.Encode(Pairing.ClientProof(TestKey, sn, cn)) == "fO58xDhyQk7ylH4_ub-vSo0EdT7TLI1GjKOQ0tMuCKM", "フックの証明の計算が、Java・lib.js と同じ");
+        Check(Pairing.Encode(Pairing.ServerProof(TestKey, 8890, "/api", cn, sn)) == "2xi61zYGS_nyY-WNu7LVQuQgtAAnPA5rj7aK0iacQOA", "プラグインの証明の計算が、Java・lib.js と同じ (ポート 8890・/api)");
+        Check(Pairing.Encode(Pairing.ClientProof(TestKey, 8890, "/api", sn, cn)) == "0wvQJdVzXk5V-NLtBZ9x1AEGBrQyDF6xkSW0Rnh9SCA", "フックの証明の計算が、Java・lib.js と同じ (ポート 8890・/api)");
+        Check(Pairing.Encode(Pairing.ServerProof(TestKey, 8891, "/api", cn, sn)) == "VSR8nLzpcBym8dDP_0fnWbkqiI8T-5JBuZto7OOpBAs"
+            && Pairing.Encode(Pairing.ServerProof(TestKey, 8890, "/image", cn, sn)) == "712SunwmY4F6y55xA-XezYmsCC7RWCFHqaPaJUqtAxk", "ポート・受け口が違えば、証明も違う (Java・lib.js と同じ)");
         Check(Pairing.DecodeKey(" " + TestKeyText.Substring(0, 20) + "\r\n" + TestKeyText.Substring(20) + " ") != null, "キー: 貼り付けの空白・改行は取り除いて読む");
         Check(Pairing.DecodeKey(TestKeyText.Substring(1)) == null && Pairing.DecodeKey(TestKeyText + "A") == null && Pairing.DecodeKey(TestKeyText + "=") == null
             && Pairing.DecodeKey(TestKeyText.Replace('A', '+')) == null && Pairing.DecodeKey("") == null && Pairing.DecodeKey(null) == null, "キー: 42・44 文字、パディング、base64url でない文字、空は、だめ");
@@ -94,14 +96,17 @@ static class SelfTest
         Check(JsonRead.FlatObject("{\"a\":{}}") == null && JsonRead.FlatObject("{\"a\":1,\"a\":2}") == null && JsonRead.FlatObject("{\"a\":1") == null, "JsonRead: 入れ子・同じ名前・閉じていないものは null");
 
         // 航海日誌改の返事 (a[...]) の確認
-        string proof = Pairing.Encode(Pairing.ServerProof(TestKey, cn, sn));
+        string proof = Pairing.Encode(Pairing.ServerProof(TestKey, 8890, "/api", cn, sn));
         string reply = "{\"type\":\"mf-hello\",\"v\":1,\"nonce\":\"" + sn + "\",\"proof\":\"" + proof + "\"}";
+        string frame = "a" + Json.Serialize(new[] { reply });
         string got;
-        Check(Pairing.VerifyServerHello(TestKey, cn, "a" + Json.Serialize(new[] { reply }), out got) && got == sn, "返事: 正しい証明なら通り、プラグインの nonce を返す");
-        Check(!Pairing.VerifyServerHello(OtherKey, cn, "a" + Json.Serialize(new[] { reply }), out got) && got == null, "返事: キーが違えば通らない");
-        Check(!Pairing.VerifyServerHello(TestKey, "BBBBBBBBBBBBBBBBBBBBBB", "a" + Json.Serialize(new[] { reply }), out got), "返事: 送った nonce と違う証明は通らない");
-        Check(!Pairing.VerifyServerHello(TestKey, cn, "a[\"ok\"]", out got) && !Pairing.VerifyServerHello(TestKey, cn, "h", out got)
-            && !Pairing.VerifyServerHello(TestKey, cn, "a" + Json.Serialize(new[] { reply.Replace("\"v\":1", "\"v\":2") }), out got), "返事: ok・心拍・バージョン違いは通らない");
+        Check(Pairing.VerifyServerHello(TestKey, 8890, "/api", cn, frame, out got) && got == sn, "返事: 正しい証明なら通り、プラグインの nonce を返す");
+        Check(!Pairing.VerifyServerHello(OtherKey, 8890, "/api", cn, frame, out got) && got == null, "返事: キーが違えば通らない");
+        Check(!Pairing.VerifyServerHello(TestKey, 8890, "/api", "BBBBBBBBBBBBBBBBBBBBBB", frame, out got), "返事: 送った nonce と違う証明は通らない");
+        Check(!Pairing.VerifyServerHello(TestKey, 8891, "/api", cn, frame, out got), "返事: ポート 8890 のプラグインの証明は、8891 につないだフックでは通らない (中継の防止)");
+        Check(!Pairing.VerifyServerHello(TestKey, 8890, "/image", cn, frame, out got), "返事: /api の証明は、/image につないだフックでは通らない");
+        Check(!Pairing.VerifyServerHello(TestKey, 8890, "/api", cn, "a[\"ok\"]", out got) && !Pairing.VerifyServerHello(TestKey, 8890, "/api", cn, "h", out got)
+            && !Pairing.VerifyServerHello(TestKey, 8890, "/api", cn, "a" + Json.Serialize(new[] { reply.Replace("\"v\":1", "\"v\":2") }), out got), "返事: ok・心拍・バージョン違いは通らない");
     }
 
     static void QueueLimitTests()
@@ -136,16 +141,21 @@ static class SelfTest
         readonly bool silent;
         readonly string first;
         readonly string mode;
+        readonly int proofPort;
+        readonly string proofPath;
         /// <summary>
         /// silent: 確認のあと、何も読まない (固まった航海日誌改の真似)。first: 最初に送るフレーム (既定は "o")。
         /// mode: "paired" = 本物と同じ (TestKey で証明し、auth を確認する) / "impostor" = hello に答えるが、キーを知らない /
         /// "echo" = 何にでも a["ok"] と答える (昔の messageflow・ポートを先に使った別のプロセスの真似)
+        /// proofPort・proofPath: 証明に入れるポート・受け口を、つながれたものと変える (別のポートの本物の証明を中継された、の真似)。0・null なら、つながれたもの
         /// </summary>
-        public FakeServer(bool silent = false, string first = "o", string mode = "paired")
+        public FakeServer(bool silent = false, string first = "o", string mode = "paired", int proofPort = 0, string proofPath = null)
         {
             this.silent = silent;
             this.first = first;
             this.mode = mode;
+            this.proofPort = proofPort;
+            this.proofPath = proofPath;
             var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             Port = ((IPEndPoint)probe.LocalEndpoint).Port;
@@ -172,6 +182,9 @@ static class SelfTest
                 var wsc = await ctx.AcceptWebSocketAsync(null);
                 var ws = wsc.WebSocket;
                 lock (Paths) Paths.Add(ctx.Request.Url.AbsolutePath);
+                // 証明に入れる、つながれたポートと受け口 (本物と同じ: /api/000/xxxx/websocket なら /api)
+                int boundPort = proofPort != 0 ? proofPort : Port;
+                string boundPath = proofPath ?? "/" + ctx.Request.Url.AbsolutePath.Split('/')[1];
                 await SendText(ws, first);
                 var buf = new byte[1 << 16];
                 var sb = new StringBuilder();
@@ -201,13 +214,13 @@ static class SelfTest
                             serverNonce = Pairing.NewNonce();
                             byte[] proofKey = mode == "impostor" ? OtherKey : TestKey;
                             var reply = new Dictionary<string, object> { { "type", "mf-hello" }, { "v", 1 }, { "nonce", serverNonce },
-                                { "proof", Pairing.Encode(Pairing.ServerProof(proofKey, clientNonce, serverNonce)) } };
+                                { "proof", Pairing.Encode(Pairing.ServerProof(proofKey, boundPort, boundPath, clientNonce, serverNonce)) } };
                             await SendText(ws, "a" + Json.Serialize(new[] { Json.Serialize(reply) }));
                             state = "auth";
                             continue;
                         }
                         if (state == "auth" && mode == "paired" && d != null && "mf-auth".Equals(Value(d, "type"))
-                            && Pairing.FixedTimeEquals(Pairing.DecodeProof(Value(d, "proof") as string), Pairing.ClientProof(TestKey, serverNonce, clientNonce)))
+                            && Pairing.FixedTimeEquals(Pairing.DecodeProof(Value(d, "proof") as string), Pairing.ClientProof(TestKey, boundPort, boundPath, serverNonce, clientNonce)))
                         {
                             state = "authed";
                             if (silent) { await Task.Delay(Timeout.Infinite); return; }
@@ -337,6 +350,27 @@ static class SelfTest
             await WaitHello(server);
             await Task.Delay(500);
             Check(server.NonHelloCount == 0 && ch.QueueCount == 1, "a[\"ok\"] と答えるだけの相手: hello のほかは、何も届かない");
+        }
+
+        // 別のポートの本物のプラグインの証明を中継された (キーは正しいが、ポートが違う)
+        using (var real = new FakeServer())
+        using (var server = new FakeServer(proofPort: real.Port))
+        {
+            var ch = new SockJsChannel("localhost", server.Port, "/api", TestKey);
+            ch.Send("port", "api_token=secret", 0);
+            await WaitHello(server);
+            await Task.Delay(500);
+            Check(server.NonHelloCount == 0 && server.Count == 0 && ch.QueueCount == 1, "別のポートの証明を中継されても、auth・payload を送らない");
+        }
+
+        // 受け口の違う証明 (/api につないだのに /image の証明)
+        using (var server = new FakeServer(proofPath: "/image"))
+        {
+            var ch = new SockJsChannel("localhost", server.Port, "/api", TestKey);
+            ch.Send("port", "api_token=secret", 0);
+            await WaitHello(server);
+            await Task.Delay(500);
+            Check(server.NonHelloCount == 0 && server.Count == 0 && ch.QueueCount == 1, "受け口の違う証明では、auth・payload を送らない");
         }
 
         // フックのキーが違う (本物の航海日誌改でも、送らない)

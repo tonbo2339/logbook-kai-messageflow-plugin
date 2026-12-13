@@ -73,19 +73,26 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
         // どの受け口も、まずペアリングの確認をして、済んだ接続のメッセージだけをキューに入れる (PairedWebSocketHandler)
         java.util.function.Supplier<byte[]> key = () -> MessageFlowConfig.getInstance().getPairingKeyBytes();
         java.util.concurrent.ScheduledExecutorService timer = taskScheduler.getScheduledExecutor();
-        register(registry, new PairedWebSocketHandler(WebSocketStatus.API, "API",
-                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getAPIQueue(), "API"),
-                key, timer, AUTH_TIMEOUT_MILLIS), "/api", handshakeHandler, taskScheduler);
-        register(registry, new PairedWebSocketHandler(WebSocketStatus.IMAGE, "Image",
-                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getImageQueue(), "Image"),
-                key, timer, AUTH_TIMEOUT_MILLIS), "/image", handshakeHandler, taskScheduler);
-        register(registry, new PairedWebSocketHandler(WebSocketStatus.IMAGE_JSON, "ImageJson",
-                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getImageJsonQueue(), "ImageJson"),
-                key, timer, AUTH_TIMEOUT_MILLIS), "/imageJson", handshakeHandler, taskScheduler);
+        registerChannel(registry, WebSocketStatus.API, "API", "/api", () -> QueueHolder.getInstance().getAPIQueue(),
+                key, timer, handshakeHandler, taskScheduler);
+        registerChannel(registry, WebSocketStatus.IMAGE, "Image", "/image", () -> QueueHolder.getInstance().getImageQueue(),
+                key, timer, handshakeHandler, taskScheduler);
+        registerChannel(registry, WebSocketStatus.IMAGE_JSON, "ImageJson", "/imageJson", () -> QueueHolder.getInstance().getImageJsonQueue(),
+                key, timer, handshakeHandler, taskScheduler);
+    }
+
+    /** 1 つの受け口のハンドラーを作って登録する (path は、登録先と、ペアリングの証明に使う) */
+    private static void registerChannel(WebSocketHandlerRegistry registry, WebSocketStatus status, String label, String path,
+            java.util.function.Supplier<logbook.messageflow.queue.PayloadQueue> queue, java.util.function.Supplier<byte[]> key,
+            java.util.concurrent.ScheduledExecutorService timer, DefaultHandshakeHandler handshakeHandler,
+            org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler taskScheduler) {
+        PairedWebSocketHandler handler = new PairedWebSocketHandler(status, label, path,
+                (session, message) -> handleAndOffer(session, message, queue.get(), label), key, timer, AUTH_TIMEOUT_MILLIS);
+        register(registry, handler, path, handshakeHandler, taskScheduler);
     }
 
     /** 接続してから、ペアリングの確認が済むまでの上限 */
-    static final long AUTH_TIMEOUT_MILLIS = 10_000;
+    static final long AUTH_TIMEOUT_MILLIS = 3_000;
 
     /**
      * つないでよい送り手の Origin。拡張機能 (Chrome・Firefox) のバックグラウンドからの接続だけ。

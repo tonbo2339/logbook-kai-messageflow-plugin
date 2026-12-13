@@ -27,6 +27,8 @@ export const CHANNEL_PATH = {
 // ---- ペアリング (プロトコルのバージョン 1) ----
 // 航海日誌改の messageflow プラグインが作ったキー (32 バイト・base64url の 43 文字) を、設定画面で入力してもらう。
 // つないだら、お互いにキーを知っていることを HMAC-SHA256 で確認してから送る (キーそのものは送らない)。
+// 証明には、つないだポートと受け口 (/api など) も入れる: "mf1|server|<port>|<path>|<送り手の nonce>|<プラグインの nonce>"、
+// "mf1|client|<port>|<path>|<プラグインの nonce>|<送り手の nonce>" (別のポートのプロセスが中継しても通らない)。
 // プラグインがキーを知っていると分かるまで、ためた通信 (api_token を含む) は送らない。
 // (セキュリティ監査 2026-12-13: 'o' を返しただけの、ポートを先に使った別のプロセスへ送っていた)
 export const PAIRING_VERSION = 1;
@@ -184,9 +186,11 @@ export class SockJsChannel {
     this.timer = null;
     const server = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
     const session = Math.random().toString(36).slice(2, 10);
+    // 証明には、つないだポートと受け口を入れる (別のポートのプロセスが、本物のプラグインの証明を中継しても通らない)
+    const endpoint = { port: this.port, path: this.path };
     let ws;
     try {
-      ws = new this.WebSocketImpl(`ws://${this.host}:${this.port}${this.path}/${server}/${session}/websocket`);
+      ws = new this.WebSocketImpl(`ws://${this.host}:${endpoint.port}${endpoint.path}/${server}/${session}/websocket`);
     } catch (e) {
       this.#scheduleReconnect();
       return;
@@ -216,7 +220,7 @@ export class SockJsChannel {
         this.#sendFrame(ws, { type: 'mf-hello', v: PAIRING_VERSION, nonce: clientNonce });
       } else if (phase === 'hello' && data !== 'h') {
         phase = 'verify';
-        this.#verifyServer(ws, data, clientNonce);
+        this.#verifyServer(ws, data, clientNonce, endpoint);
       }
       // 確認のあとの 'h' (心拍) と 'a["ok"]' (受け取りの返事) は読み捨てる
     };
@@ -252,7 +256,8 @@ export class SockJsChannel {
    * 相手の hello を確認する。キーを知っていると証明できたら auth を送って、ためた分を送り始める。
    * 証明できなければ、何も送らずに閉じる (ためた分は残し、ふだんの間隔で、つなぎ直す)。
    */
-  async #verifyServer(ws, data, clientNonce) {
+  async #verifyServer(ws, data, clientNonce, endpoint) {
+    const bound = `${endpoint.port}|${endpoint.path}`;
     const keyBytes = decodeKey(this.key);
     let reply = null;
     try {
@@ -266,7 +271,7 @@ export class SockJsChannel {
       let ok = false;
       if (keyBytes && reply && reply.type === 'mf-hello' && reply.v === PAIRING_VERSION
           && base64UrlDecode(serverNonce)?.length === NONCE_BYTES && typeof reply.proof === 'string') {
-        const expected = await hmacSha256(this.crypto, keyBytes, `mf1|server|${clientNonce}|${serverNonce}`);
+        const expected = await hmacSha256(this.crypto, keyBytes, `mf1|server|${bound}|${clientNonce}|${serverNonce}`);
         ok = constantTimeEqual(expected, base64UrlDecode(reply.proof));
       }
       if (this.ws !== ws) {
@@ -277,7 +282,7 @@ export class SockJsChannel {
         ws.close();
         return;
       }
-      const proof = base64UrlEncode(await hmacSha256(this.crypto, keyBytes, `mf1|client|${serverNonce}|${clientNonce}`));
+      const proof = base64UrlEncode(await hmacSha256(this.crypto, keyBytes, `mf1|client|${bound}|${serverNonce}|${clientNonce}`));
       if (this.ws !== ws) {
         return;
       }

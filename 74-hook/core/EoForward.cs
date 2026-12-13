@@ -262,11 +262,17 @@ namespace EoForward
             using (var h = new HMACSHA256(key)) return h.ComputeHash(Encoding.UTF8.GetBytes(message));
         }
 
-        /// <summary>プラグインが送る証明。</summary>
-        public static byte[] ServerProof(byte[] key, string clientNonce, string serverNonce) { return Hmac(key, "mf1|server|" + clientNonce + "|" + serverNonce); }
+        /// <summary>
+        /// 証明に入れる接続先 ("ポート|受け口")。フックは、自分がつないだポートと受け口 (/api など) を入れる。プラグインは、接続を受けたポートと受け口を入れる。
+        /// 別のポートで待ち受けたプロセスが、本物のプラグインの証明を中継しても、ポートが違うので通らない (差分レビュー 2026-12-13)。
+        /// </summary>
+        static string Bound(int port, string path) { return port.ToString(CultureInfo.InvariantCulture) + "|" + path; }
 
-        /// <summary>フックが送る証明。</summary>
-        public static byte[] ClientProof(byte[] key, string serverNonce, string clientNonce) { return Hmac(key, "mf1|client|" + serverNonce + "|" + clientNonce); }
+        /// <summary>プラグインが送る証明: HMAC(key, "mf1|server|" + port + "|" + path + "|" + clientNonce + "|" + serverNonce)</summary>
+        public static byte[] ServerProof(byte[] key, int port, string path, string clientNonce, string serverNonce) { return Hmac(key, "mf1|server|" + Bound(port, path) + "|" + clientNonce + "|" + serverNonce); }
+
+        /// <summary>フックが送る証明: HMAC(key, "mf1|client|" + port + "|" + path + "|" + serverNonce + "|" + clientNonce)</summary>
+        public static byte[] ClientProof(byte[] key, int port, string path, string serverNonce, string clientNonce) { return Hmac(key, "mf1|client|" + Bound(port, path) + "|" + serverNonce + "|" + clientNonce); }
 
         /// <summary>2 つのバイト列が同じか。かかる時間が、中身によらない比べ方 (.NET Framework 4.8 には CryptographicOperations.FixedTimeEquals が無い)。</summary>
         public static bool FixedTimeEquals(byte[] a, byte[] b)
@@ -282,16 +288,16 @@ namespace EoForward
             return "{\"type\":\"mf-hello\",\"v\":" + Version + ",\"nonce\":" + J.Q(clientNonce) + "}";
         }
 
-        public static string AuthJson(byte[] key, string serverNonce, string clientNonce)
+        public static string AuthJson(byte[] key, int port, string path, string serverNonce, string clientNonce)
         {
-            return "{\"type\":\"mf-auth\",\"proof\":" + J.Q(Encode(ClientProof(key, serverNonce, clientNonce))) + "}";
+            return "{\"type\":\"mf-auth\",\"proof\":" + J.Q(Encode(ClientProof(key, port, path, serverNonce, clientNonce))) + "}";
         }
 
         /// <summary>
         /// 航海日誌改の hello の返事 (SockJS の a[...] のフレーム) を読み、キーを知っていると証明できているかを確認する。
-        /// できていれば true と、プラグインの nonce を返す。
+        /// できていれば true と、プラグインの nonce を返す。port・path は、フックがつないだポートと受け口。
         /// </summary>
-        public static bool VerifyServerHello(byte[] key, string clientNonce, string frame, out string serverNonce)
+        public static bool VerifyServerHello(byte[] key, int port, string path, string clientNonce, string frame, out string serverNonce)
         {
             serverNonce = null;
             if (key == null || frame == null || !frame.StartsWith("a")) return false;
@@ -303,7 +309,7 @@ namespace EoForward
                 || !reply.TryGetValue("v", out v) || v != Version.ToString(CultureInfo.InvariantCulture)
                 || !reply.TryGetValue("nonce", out nonce) || DecodeNonce(nonce) == null
                 || !reply.TryGetValue("proof", out proof)) return false;
-            if (!FixedTimeEquals(ServerProof(key, clientNonce, nonce), DecodeProof(proof))) return false;
+            if (!FixedTimeEquals(ServerProof(key, port, path, clientNonce, nonce), DecodeProof(proof))) return false;
             serverNonce = nonce;
             return true;
         }
@@ -478,8 +484,9 @@ namespace EoForward
             // 閉じた (航海日誌改の終了中・時間切れなど) のは、キーの不一致とは言えない。ふつうの切断として、つなぎ直す
             if (frame == null || frame.StartsWith("c")) throw new IOException("closed during pairing");
             string serverNonce;
-            if (!Pairing.VerifyServerHello(key, clientNonce, frame, out serverNonce)) throw new KeyMismatchException();
-            SendFrame(ws, Pairing.AuthJson(key, serverNonce, clientNonce), cancel);
+            // 証明には、つないだポートと受け口を入れる (別のポートのプロセスが、本物のプラグインの証明を中継しても通らない)
+            if (!Pairing.VerifyServerHello(key, port, path, clientNonce, frame, out serverNonce)) throw new KeyMismatchException();
+            SendFrame(ws, Pairing.AuthJson(key, port, path, serverNonce, clientNonce), cancel);
         }
 
         /// <summary>SockJS のメッセージとして 1 つ送る (JSON の配列に包む)。</summary>

@@ -47,7 +47,7 @@ class PairedWebSocketHandlerTest {
     }
 
     private PairedWebSocketHandler handler(long timeoutMillis) {
-        return new PairedWebSocketHandler(WebSocketStatus.API, "API",
+        return new PairedWebSocketHandler(WebSocketStatus.API, "API", TestClient.PATH,
                 (session, message) -> {
                     this.delivered.add(message.getPayload());
                     session.sendMessage(new TextMessage("ok"));
@@ -189,7 +189,7 @@ class PairedWebSocketHandlerTest {
     }
 
     @Test
-    void tooManyPendingSessionsAreRefused() throws Exception {
+    void tooManyPendingSessionsEvictTheOldest() throws Exception {
         int baseline = PairedWebSocketHandler.pendingSessions();
         PairedWebSocketHandler handler = handler(10_000);
         List<FakeSession> waiting = new ArrayList<>();
@@ -199,17 +199,47 @@ class PairedWebSocketHandlerTest {
             waiting.add(s);
         }
         assertTrue(waiting.stream().allMatch(FakeSession::isOpen));
-        FakeSession extra = new FakeSession(handler);
-        handler.afterConnectionEstablished(extra);
-        assertEquals(CloseStatus.POLICY_VIOLATION, extra.closeStatus, "確認待ちが上限を超えたら、断る");
+        assertEquals(PairedWebSocketHandler.MAX_PENDING_SESSIONS, PairedWebSocketHandler.pendingSessions());
+        // 確認待ちで埋まっていても、新しい送り手は入れて、確認を済ませられる (いちばん古い確認待ちを閉じる)
+        FakeSession sender = authenticated(handler);
+        assertTrue(sender.isOpen(), "新しい接続は受け付ける");
+        assertEquals(CloseStatus.POLICY_VIOLATION, waiting.get(0).closeStatus, "いちばん古い確認待ちを閉じる");
+        assertTrue(waiting.subList(1, waiting.size()).stream().allMatch(FakeSession::isOpen), "ほかの確認待ちは、そのまま");
+        handler.handleTextMessage(sender, new TextMessage(PAYLOAD));
+        assertEquals(List.of(PAYLOAD), this.delivered);
         for (FakeSession s : waiting) {
             s.close(CloseStatus.NORMAL);
         }
         assertEquals(baseline, PairedWebSocketHandler.pendingSessions(), "閉じたら、確認待ちの数が戻る");
-        // 上限が空いたら、また受け付ける
-        FakeSession again = authenticated(handler);
-        assertTrue(again.isOpen());
-        again.close(CloseStatus.NORMAL);
+        sender.close(CloseStatus.NORMAL);
+    }
+
+    @Test
+    void relayedHelloFromAnotherPortCannotAuthenticate() throws Exception {
+        // 本物のプラグインはポート A で受けた。送り手は (中継するプロセスの) ポート B につないだつもりで計算する
+        PairedWebSocketHandler handler = handler(10_000);
+        FakeSession session = new FakeSession(handler);
+        session.localPort = TestClient.PORT;
+        handler.afterConnectionEstablished(session);
+        TestClient sender = new TestClient(this.key, TestClient.PORT + 1, TestClient.PATH);
+        handler.handleTextMessage(session, new TextMessage(sender.hello()));
+        assertFalse(sender.verifyServer(session.sent.get(0)), "送り手の側で、中継された証明が合わない");
+        handler.handleTextMessage(session, new TextMessage(sender.auth()));
+        assertEquals(CloseStatus.POLICY_VIOLATION, session.closeStatus, "ポート B の証明は、ポート A で通らない");
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertTrue(this.delivered.isEmpty());
+    }
+
+    @Test
+    void wrongPathCannotAuthenticate() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000); // /api の受け口
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        TestClient sender = new TestClient(this.key, TestClient.PORT, "/image");
+        handler.handleTextMessage(session, new TextMessage(sender.hello()));
+        assertFalse(sender.verifyServer(session.sent.get(0)));
+        handler.handleTextMessage(session, new TextMessage(sender.auth()));
+        assertEquals(CloseStatus.POLICY_VIOLATION, session.closeStatus);
     }
 
     private FakeSession authenticated(PairedWebSocketHandler handler) throws Exception {
@@ -262,9 +292,12 @@ class PairedWebSocketHandlerTest {
             return null;
         }
 
+        /** 接続を受けたポート (プラグインの証明に入る)。既定は TestClient.PORT */
+        volatile int localPort = TestClient.PORT;
+
         @Override
         public InetSocketAddress getLocalAddress() {
-            return null;
+            return new InetSocketAddress("127.0.0.1", this.localPort);
         }
 
         @Override

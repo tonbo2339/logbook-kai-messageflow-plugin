@@ -64,14 +64,18 @@ public final class PairingCrypto {
         return decode(text, KEY_TEXT, 32);
     }
 
-    /** サーバー (プラグイン) が送る証明: HMAC-SHA256(key, "mf1|server|" + clientNonce + "|" + serverNonce) */
-    public static byte[] serverProof(byte[] key, String clientNonce, String serverNonce) {
-        return hmac(key, "mf1|server|" + clientNonce + "|" + serverNonce);
+    /**
+     * サーバー (プラグイン) が送る証明: HMAC-SHA256(key, "mf1|server|" + port + "|" + path + "|" + clientNonce + "|" + serverNonce)。
+     * port と path は、接続を受けたポートと受け口 (/api・/image・/imageJson)。送り手は、自分がつないだポートと受け口で確認する。
+     * 証明を接続先に結びつけるため (別のポートで、送り手の hello を本物のプラグインへ中継しても、その証明は通らない。差分レビュー 2026-12-13)。
+     */
+    public static byte[] serverProof(byte[] key, int port, String path, String clientNonce, String serverNonce) {
+        return hmac(key, "mf1|server|" + port + "|" + path + "|" + clientNonce + "|" + serverNonce);
     }
 
-    /** 送り手が送る証明: HMAC-SHA256(key, "mf1|client|" + serverNonce + "|" + clientNonce) */
-    public static byte[] clientProof(byte[] key, String serverNonce, String clientNonce) {
-        return hmac(key, "mf1|client|" + serverNonce + "|" + clientNonce);
+    /** 送り手が送る証明: HMAC-SHA256(key, "mf1|client|" + port + "|" + path + "|" + serverNonce + "|" + clientNonce) */
+    public static byte[] clientProof(byte[] key, int port, String path, String serverNonce, String clientNonce) {
+        return hmac(key, "mf1|client|" + port + "|" + path + "|" + serverNonce + "|" + clientNonce);
     }
 
     /** 受け取った証明が、期待する値と同じか (かかる時間が、中身によらない比べ方)。形が違えば false。 */

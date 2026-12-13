@@ -1,6 +1,9 @@
 package logbook.messageflow.web;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -22,7 +25,10 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  *
  * <ul>
  * <li>確認が済む前に、ほかのメッセージが来た・hello の形が違う・証明が合わない → 接続を閉じる (POLICY_VIOLATION)。何もキューに入れない</li>
- * <li>接続から authTimeoutMillis (10 秒) のうちに確認が済まなければ、閉じる</li>
+ * <li>接続から authTimeoutMillis (3 秒) のうちに確認が済まなければ、閉じる</li>
+ * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちを閉じる (新しい接続は受け付ける。
+ * キーの無いプログラムが確認待ちで埋めても、すぐに確認を済ませる送り手は入れるように)</li>
+ * <li>証明は、接続を受けたポートと受け口 (path) に結びつける ({@link PairingHandshake})</li>
  * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続だけを数える</li>
  * </ul>
  * (セキュリティ監査 2026-12-13: Origin の無いローカルのプログラムが payload を送り込めた。送り手の側も、プラグインがキーを知っているかを確認する)
@@ -43,9 +49,10 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      * Origin の無いローカルのプログラムが、確認しないまま接続を大量に開いて、メモリーやログを使わせないため。
      */
     static final int MAX_PENDING_SESSIONS = 32;
-    private static final AtomicInteger PENDING_SESSIONS = new AtomicInteger();
+    /** 確認待ちの接続 (古い順)。PENDING_SESSIONS で同期する */
+    private static final Set<WebSocketSession> PENDING_SESSIONS = new LinkedHashSet<>();
 
-    /** 接続の数え方: 確認待ち (PENDING_SESSIONS に数える) → 確認済み (WebSocketStatus に数える) → 閉じた */
+    /** 接続の数え方: 確認待ち (PENDING_SESSIONS に入れる) → 確認済み (WebSocketStatus に数える) → 閉じた */
     private static final int PHASE_PENDING = 0;
     private static final int PHASE_COUNTED = 1;
     private static final int PHASE_CLOSED = 2;
@@ -53,6 +60,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private static final String ATTR_HANDSHAKE = PairedWebSocketHandler.class.getName() + ".handshake";
     private static final String ATTR_TIMEOUT = PairedWebSocketHandler.class.getName() + ".timeout";
     private static final String ATTR_PHASE = PairedWebSocketHandler.class.getName() + ".phase";
+    private static final String ATTR_LABEL = PairedWebSocketHandler.class.getName() + ".label";
 
     /** 確認が済んだあとのメッセージを渡す先 */
     @FunctionalInterface
@@ -62,6 +70,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
 
     private final WebSocketStatus status;
     private final String label;
+    private final String path;
     private final PayloadHandler payloadHandler;
     private final Supplier<byte[]> keySupplier;
     private final ScheduledExecutorService scheduler;
@@ -70,15 +79,17 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     /**
      * @param status 接続数を数える先
      * @param label ログに書く受け口の名前 (API など)
+     * @param path 受け口のパス (/api・/image・/imageJson)。証明に入れる
      * @param payloadHandler 確認が済んだあとのメッセージを渡す先
      * @param keySupplier 今のキー (32 バイト)
      * @param scheduler 時間切れの見張りに使う (daemon のスレッドのもの)
      * @param authTimeoutMillis 接続してから確認が済むまでの上限
      */
-    public PairedWebSocketHandler(WebSocketStatus status, String label, PayloadHandler payloadHandler,
+    public PairedWebSocketHandler(WebSocketStatus status, String label, String path, PayloadHandler payloadHandler,
             Supplier<byte[]> keySupplier, ScheduledExecutorService scheduler, long authTimeoutMillis) {
         this.status = status;
         this.label = label;
+        this.path = path;
         this.payloadHandler = payloadHandler;
         this.keySupplier = keySupplier;
         this.scheduler = scheduler;
@@ -100,17 +111,27 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-        PairingHandshake handshake = new PairingHandshake(this.keySupplier);
+        PairingHandshake handshake = new PairingHandshake(this.keySupplier, localPort(session), this.path);
         AtomicInteger phase = new AtomicInteger(PHASE_PENDING);
         session.getAttributes().put(ATTR_HANDSHAKE, handshake);
         session.getAttributes().put(ATTR_PHASE, phase);
+        session.getAttributes().put(ATTR_LABEL, this.label);
         OPEN_SESSIONS.add(session);
-        if (PENDING_SESSIONS.incrementAndGet() > MAX_PENDING_SESSIONS) {
-            PENDING_SESSIONS.decrementAndGet();
-            phase.set(PHASE_CLOSED);
-            handshake.expire();
-            reject(session, "確認待ちの接続が多すぎます");
-            return;
+        WebSocketSession oldest = null;
+        synchronized (PENDING_SESSIONS) {
+            if (PENDING_SESSIONS.size() >= MAX_PENDING_SESSIONS) {
+                Iterator<WebSocketSession> it = PENDING_SESSIONS.iterator();
+                oldest = it.next();
+                it.remove();
+            }
+            PENDING_SESSIONS.add(session);
+        }
+        if (oldest != null) {
+            // 上限を超えたら、いちばん古い確認待ちを閉じる (確認が済みかけていたら、そのまま)
+            PairingHandshake old = handshakeOf(oldest);
+            if (old == null || old.expire()) {
+                reject(oldest, "確認待ちの接続が多すぎるため、古いものを閉じました");
+            }
         }
         // 確認が済むまでは DEBUG だけ (確認しない接続を繰り返されても、ログを増やさない)
         logger.debug("Connection established: " + session.getId());
@@ -144,7 +165,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
             // 別のスレッドで先に閉じていたら (closeAll・時間切れ)、数えない
             AtomicInteger phase = phaseOf(session);
             if (phase != null && phase.compareAndSet(PHASE_PENDING, PHASE_COUNTED)) {
-                PENDING_SESSIONS.decrementAndGet();
+                removePending(session);
                 this.status.increment();
             }
             logger.info(this.label + " の送り手を確認しました: " + session.getId());
@@ -165,7 +186,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         AtomicInteger phase = phaseOf(session);
         int before = phase != null ? phase.getAndSet(PHASE_CLOSED) : PHASE_CLOSED;
         if (before == PHASE_PENDING) {
-            PENDING_SESSIONS.decrementAndGet();
+            removePending(session);
             logger.debug("Connection closed: " + session.getId() + ", Status: " + closeStatus);
         } else if (before == PHASE_COUNTED) {
             this.status.decrement();
@@ -175,7 +196,25 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
 
     /** 確認待ちの接続の数 (テスト用) */
     static int pendingSessions() {
-        return PENDING_SESSIONS.get();
+        synchronized (PENDING_SESSIONS) {
+            return PENDING_SESSIONS.size();
+        }
+    }
+
+    private static void removePending(WebSocketSession session) {
+        synchronized (PENDING_SESSIONS) {
+            PENDING_SESSIONS.remove(session);
+        }
+    }
+
+    /** 接続を受けたポート。分からなければ 0 (そのときは確認できないので、hello で断る) */
+    private static int localPort(WebSocketSession session) {
+        try {
+            InetSocketAddress local = session.getLocalAddress();
+            return local != null ? local.getPort() : 0;
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     private static AtomicInteger phaseOf(WebSocketSession session) {
@@ -190,7 +229,8 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
 
     /** 確認に失敗した接続を閉じて、ログに 1 行書く (キーや証明の値は書かない) */
     private void reject(WebSocketSession session, String reason) {
-        String line = "ペアリングの確認に失敗したため、接続を閉じました (" + this.label + ": " + reason + "): " + session.getId();
+        Object label = session.getAttributes().getOrDefault(ATTR_LABEL, this.label); // 追い出した古い接続は、別の受け口のことがある
+        String line = "ペアリングの確認に失敗したため、接続を閉じました (" + label + ": " + reason + "): " + session.getId();
         long now = System.nanoTime();
         if (now - lastRejectLogNanos >= REJECT_LOG_INTERVAL_NANOS) {
             lastRejectLogNanos = now;

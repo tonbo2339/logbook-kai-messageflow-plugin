@@ -16,8 +16,11 @@ class PairingCryptoTest {
     static final String KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"; // 0x00..0x1f
     static final String CLIENT_NONCE = "AAAAAAAAAAAAAAAAAAAAAA"; // 0x00 × 16
     static final String SERVER_NONCE = "AQEBAQEBAQEBAQEBAQEBAQ"; // 0x01 × 16
-    static final String SERVER_PROOF = "kKidZ3YBpPA7fWPyMOcmGoQsu45B_uieoDA637bb6xE";
-    static final String CLIENT_PROOF = "fO58xDhyQk7ylH4_ub-vSo0EdT7TLI1GjKOQ0tMuCKM";
+    /** ポート 8890・受け口 /api のときの証明 */
+    static final int PORT = 8890;
+    static final String PATH = "/api";
+    static final String SERVER_PROOF = "2xi61zYGS_nyY-WNu7LVQuQgtAAnPA5rj7aK0iacQOA";
+    static final String CLIENT_PROOF = "0wvQJdVzXk5V-NLtBZ9x1AEGBrQyDF6xkSW0Rnh9SCA";
 
     @Test
     void generatedKeyIs43CharsAnd32Bytes() {
@@ -57,14 +60,19 @@ class PairingCryptoTest {
     @Test
     void proofsMatchTheSharedTestVector() {
         byte[] key = PairingCrypto.decodeKey(KEY);
-        assertEquals(SERVER_PROOF, PairingCrypto.encode(PairingCrypto.serverProof(key, CLIENT_NONCE, SERVER_NONCE)));
-        assertEquals(CLIENT_PROOF, PairingCrypto.encode(PairingCrypto.clientProof(key, SERVER_NONCE, CLIENT_NONCE)));
+        assertEquals(SERVER_PROOF, PairingCrypto.encode(PairingCrypto.serverProof(key, PORT, PATH, CLIENT_NONCE, SERVER_NONCE)));
+        assertEquals(CLIENT_PROOF, PairingCrypto.encode(PairingCrypto.clientProof(key, PORT, PATH, SERVER_NONCE, CLIENT_NONCE)));
+        // ポート・受け口が違えば、証明も違う (中継した証明が通らない)
+        assertEquals("VSR8nLzpcBym8dDP_0fnWbkqiI8T-5JBuZto7OOpBAs",
+                PairingCrypto.encode(PairingCrypto.serverProof(key, 8891, PATH, CLIENT_NONCE, SERVER_NONCE)));
+        assertEquals("712SunwmY4F6y55xA-XezYmsCC7RWCFHqaPaJUqtAxk",
+                PairingCrypto.encode(PairingCrypto.serverProof(key, PORT, "/image", CLIENT_NONCE, SERVER_NONCE)));
     }
 
     @Test
     void proofMatchesComparesDecodedBytes() {
         byte[] expected = PairingCrypto.decodeProof(CLIENT_PROOF);
-        assertArrayEquals(expected, PairingCrypto.clientProof(PairingCrypto.decodeKey(KEY), SERVER_NONCE, CLIENT_NONCE));
+        assertArrayEquals(expected, PairingCrypto.clientProof(PairingCrypto.decodeKey(KEY), PORT, PATH, SERVER_NONCE, CLIENT_NONCE));
         assertTrue(PairingCrypto.proofMatches(CLIENT_PROOF, expected));
         assertFalse(PairingCrypto.proofMatches(SERVER_PROOF, expected));
         assertFalse(PairingCrypto.proofMatches(null, expected));
