@@ -29,7 +29,7 @@ if (-not [int]::TryParse($Port, [ref]$number) -or $number -lt 1 -or $number -gt 
 }
 
 $kept = @($lines | Where-Object { $_ -notmatch '^\s*port\s*=' })
-if ($kept.Count -eq 0) { $kept = @('; 七四式フックの設定 (change-port.bat で変えられる)') }
+if ($kept.Count -eq 0) { $kept = @('; 七四式フックの設定 (change-port.bat で変更できます)') }
 try {
     Set-Content -LiteralPath $File -Value ($kept + "port=$number") -Encoding UTF8
 } catch {
@@ -38,11 +38,11 @@ try {
 Ok "送り先のポートを $number にしました ($File)。"
 
 if ($env:EO_MESSAGEFLOW_PORT) {
-    Warn "環境変数 EO_MESSAGEFLOW_PORT ($env:EO_MESSAGEFLOW_PORT) が設定されています。環境変数のほうが優先されるので、使わないなら消してください。"
+    Warn "環境変数 EO_MESSAGEFLOW_PORT ($env:EO_MESSAGEFLOW_PORT) が設定されています。環境変数が優先されるため、使わない場合は削除してください。"
 }
 if (Get-Process -Name 'ElectronicObserver', 'EoLauncher' -ErrorAction SilentlyContinue) {
-    Warn '観測儀が起動しています。いったん閉じて、ショートカットから起動し直すと効きます。'
+    Warn '観測儀が起動中です。いったん閉じて、ショートカットから起動し直すと反映されます。'
 } else {
-    Ok '次に観測儀をショートカットから起動したときから効きます。'
+    Ok '次に観測儀をショートカットから起動したときから反映されます。'
 }
 exit 0
