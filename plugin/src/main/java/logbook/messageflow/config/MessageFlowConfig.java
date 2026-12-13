@@ -3,8 +3,10 @@ package logbook.messageflow.config;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Map;
 
 import org.apache.logging.log4j.Level;
@@ -19,6 +21,7 @@ import jakarta.json.JsonReader;
 import jakarta.json.JsonWriter;
 import jakarta.json.JsonWriterFactory;
 import jakarta.json.stream.JsonGenerator;
+import logbook.messageflow.util.PairingCrypto;
 
 /**
  * messageflow機能の設定を保持します。
@@ -84,9 +87,25 @@ public final class MessageFlowConfig {
     private static final int GRACE_DEFAULT_SECONDS = 4;
     /** 全ての接続が切れてから、通知するまで待つ秒数。切り替えは再起動不要。 */
     private volatile int disconnectGraceSeconds = GRACE_DEFAULT_SECONDS;
+    /**
+     * ペアリングキー (base64url・43 文字 = 32 バイトの乱数)。送り手 (拡張機能・七四式フック) と、
+     * お互いにこのキーを知っていることを確認してから、通信を受け付ける (PairedWebSocketHandler)。
+     * 無ければ、最初に読み込んだときに作って保存する。ログには書かない。
+     */
+    private volatile String pairingKey;
 
     private MessageFlowConfig() {
-        loadFromJsonFile();
+        boolean loaded = loadFromJsonFile();
+        if (PairingCrypto.decodeKey(this.pairingKey) == null) {
+            if (this.pairingKey != null) {
+                logger.warn(CONFIG_FILE + " のペアリングキーの形が正しくないため、作り直します。");
+            }
+            this.pairingKey = PairingCrypto.generateKey();
+            // 読めなかった設定ファイルは、上書きしない (このときのキーは、起動している間だけ有効)
+            if (loaded) {
+                writeJsonFile();
+            }
+        }
 
         String port = System.getProperty("port");
         if (port != null && port.matches("\\d+")) {
@@ -115,10 +134,13 @@ public final class MessageFlowConfig {
         Configurator.setLevel(LOG_TARGET, this.debugLogEnabled ? Level.DEBUG : Level.INFO);
     }
 
-    private void loadFromJsonFile() {
+    /**
+     * 設定ファイルを読む。ファイルが無い (既定値のまま) か、読めたら true。
+     * 読めなかったら false (既定値で動く。壊れたファイルを上書きしないため)。
+     */
+    private boolean loadFromJsonFile() {
         if (!Files.exists(CONFIG_FILE)) {
-            writeJsonFile();
-            return;
+            return true;
         }
         try (InputStream in = Files.newInputStream(CONFIG_FILE);
                 JsonReader reader = Json.createReader(in)) {
@@ -141,8 +163,13 @@ public final class MessageFlowConfig {
             if (json.containsKey("disconnectGraceSeconds")) {
                 setDisconnectGraceSeconds(json.getInt("disconnectGraceSeconds", this.disconnectGraceSeconds));
             }
+            if (json.containsKey("pairingKey")) {
+                this.pairingKey = json.getString("pairingKey", "");
+            }
+            return true;
         } catch (Exception e) {
             logger.warn(CONFIG_FILE + " の読み込みに失敗しました。デフォルト値を使用します。", e);
+            return false;
         }
     }
 
@@ -165,7 +192,12 @@ public final class MessageFlowConfig {
                 + " graceSeconds=" + this.disconnectGraceSeconds);
     }
 
-    private void writeJsonFile() {
+    /**
+     * 設定ファイルに書く。書けたら true。
+     * いったん別のファイルに書いてから置き換える (書いている途中で止まっても、元のファイルを壊さない。ペアリングキーを失わない)。
+     */
+    private boolean writeJsonFile() {
+        Path temp = CONFIG_FILE.resolveSibling(CONFIG_FILE.getFileName() + ".tmp");
         try {
             if (!Files.exists(CONFIG_DIR)) {
                 Files.createDirectories(CONFIG_DIR);
@@ -181,16 +213,29 @@ public final class MessageFlowConfig {
                     .add("directDispatch", this.directDispatch)
                     .add("disconnectNotify", this.disconnectNotify)
                     .add("disconnectGraceSeconds", this.disconnectGraceSeconds)
+                    .add("pairingKey", this.pairingKey)
                     .build();
 
             Map<String, Object> writerConfig = Map.of(JsonGenerator.PRETTY_PRINTING, true);
             JsonWriterFactory writerFactory = Json.createWriterFactory(writerConfig);
-            try (OutputStream out = Files.newOutputStream(CONFIG_FILE);
+            try (OutputStream out = Files.newOutputStream(temp);
                     JsonWriter writer = writerFactory.createWriter(out, StandardCharsets.UTF_8)) {
                 writer.writeObject(json);
             }
+            try {
+                Files.move(temp, CONFIG_FILE, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp, CONFIG_FILE, StandardCopyOption.REPLACE_EXISTING);
+            }
+            return true;
         } catch (Exception e) {
             logger.warn(CONFIG_FILE + " の書き込みに失敗しました。", e);
+            try {
+                Files.deleteIfExists(temp);
+            } catch (Exception ignored) {
+                // 消せなくても、次に書くときに上書きする
+            }
+            return false;
         }
     }
 
@@ -273,6 +318,32 @@ public final class MessageFlowConfig {
     /** 範囲外の値は、下限〜上限に丸める。 */
     public void setDisconnectGraceSeconds(int seconds) {
         this.disconnectGraceSeconds = Math.max(GRACE_MIN_SECONDS, Math.min(GRACE_MAX_SECONDS, seconds));
+    }
+
+    /** ペアリングキー (base64url・43 文字)。設定ダイアログで表示する。 */
+    public String getPairingKey() {
+        return this.pairingKey;
+    }
+
+    /** ペアリングキーの 32 バイト。 */
+    public byte[] getPairingKeyBytes() {
+        return PairingCrypto.decodeKey(this.pairingKey);
+    }
+
+    /**
+     * ペアリングキーを作り直して、すぐに保存する。送り手には、新しいキーを入力し直してもらう必要がある。
+     * 保存できなかったときは、元のキーのままにして null を返す (航海日誌改を起動し直すと元のキーに戻る、という食い違いを作らない)。
+     * つながっている接続を閉じるのは、呼び出し側 (PairedWebSocketHandler#closeAll)。
+     */
+    public synchronized String regeneratePairingKey() {
+        String old = this.pairingKey;
+        this.pairingKey = PairingCrypto.generateKey();
+        if (!writeJsonFile()) {
+            this.pairingKey = old;
+            return null;
+        }
+        logger.info("ペアリングキーを作り直しました。");
+        return this.pairingKey;
     }
 
     /**

@@ -1,20 +1,34 @@
 // Firefox 版。webRequest.filterResponseData で、艦これの応答をそのまま (ページには手を入れず) 読み、
 // 航海日誌改の messageflow プラグインへ送る。DevTools・証明書は要らない。
-import { buildPayload, CHANNEL_PATH, SockJsChannel } from './lib.js';
+import { buildPayload, CHANNEL_PATH, decodeKey, normalizeKey, SockJsChannel } from './lib.js';
 import { buildMessage, classify, concat, createSeen, fromGamePage, requestBodyToString, resourceKey } from './capture.js';
 
 // messageflow プラグインの待ち受けポートの既定値 (設定画面で変えられる)
 const DEFAULT_PORT = 8890;
+// ペアリングキーは、設定画面で入力してもらう (browser.storage.local の pairingKey)。無ければ、つなぎにいかない
 
 // 一時停止中か (ツールバーのアイコンのクリックで切り替える。Firefox を起動し直すと、必ず送信中に戻る)
 let paused = false;
 let apiState = 'closed';
+// 設定を読み終えたか (読み終えるまでは、つなぎにいかない。キーが無いと誤って出さないため)
+let loaded = false;
 
 function showState() {
   if (paused) {
     browser.browserAction.setBadgeText({ text: 'II' });
     browser.browserAction.setBadgeBackgroundColor({ color: '#757575' });
     browser.browserAction.setTitle({ title: 'logbook-messageflow-fff: 一時停止中 (クリックで再開)' });
+    return;
+  }
+  const authError = channels.api.authError;
+  if (authError) {
+    browser.browserAction.setBadgeText({ text: 'KEY' });
+    browser.browserAction.setBadgeBackgroundColor({ color: '#c62828' });
+    browser.browserAction.setTitle({
+      title: authError === 'nokey'
+        ? 'logbook-messageflow-fff: ペアリングキーが未設定です (アドオンの「オプション」で入力)'
+        : 'logbook-messageflow-fff: ペアリングキーが航海日誌改と一致しません (アドオンの「オプション」で入力し直す)',
+    });
     return;
   }
   const open = apiState === 'open';
@@ -37,7 +51,6 @@ for (const [kind, path] of Object.entries(CHANNEL_PATH)) {
     },
   });
 }
-channels.api.start();
 
 // 一時停止: 艦これの通信を読むのをやめ、messageflow への接続も閉じる (たまっていた分も捨てる)
 function pause() {
@@ -52,7 +65,9 @@ function pause() {
 
 function resume() {
   paused = false;
-  channels.api.start();
+  if (loaded) {
+    channels.api.start();
+  }
   showState();
 }
 
@@ -79,15 +94,54 @@ function applyPort(value) {
     channel.queueBytes = 0;
     channel.close();
   }
-  if (!paused) {
+  if (!paused && loaded) {
     channels.api.start();
   }
 }
 
-browser.storage.local.get('port').then((saved) => applyPort(saved.port)).catch(() => {});
+// ペアリングキーの設定 (browser.storage.local の pairingKey)。変わったら、つなぎ直す (ためた分は残す。新しいキーで確認してから送る)
+function applyKey(value) {
+  const key = decodeKey(value) ? normalizeKey(value) : '';
+  if (channels.api.key === key) {
+    return;
+  }
+  for (const channel of Object.values(channels)) {
+    channel.close();
+    channel.key = key;
+  }
+  startChannels();
+  showState();
+}
+
+// つなぎにいく: API の受け口と、送り待ちのある受け口 (画像・json は、送るものができたときにつなぐ)
+function startChannels() {
+  if (paused || !loaded) {
+    return;
+  }
+  for (const channel of Object.values(channels)) {
+    if (channel === channels.api || channel.queue.length > 0) {
+      channel.start();
+    }
+  }
+}
+
+// 設定を読んでから、つなぎにいく
+browser.storage.local.get(['port', 'pairingKey'])
+  .then((saved) => {
+    applyPort(saved.port);
+    applyKey(saved.pairingKey);
+  })
+  .catch(() => {})
+  .finally(() => {
+    loaded = true;
+    startChannels();
+  });
 browser.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.port) {
     applyPort(changes.port.newValue);
+  }
+  if (area === 'local' && changes.pairingKey) {
+    applyKey(changes.pairingKey.newValue);
   }
 });
 

@@ -1,5 +1,5 @@
 ﻿<#
-eo-setup.ps1 と eo-launch.ps1 が、読み込んで使う共通の部品 (単独では動かさない)。
+eo-setup.ps1・eo-launch.ps1・eo-port.ps1・eo-key.ps1 が、読み込んで使う共通の部品 (単独では動かさない)。
 結果は [成功] [失敗] [注意] で知らせる。Fail は、メッセージを出して、スクリプトを終了コード 1 で終える。
 $global:EoGuiErrors が true のとき、失敗を、メッセージ ボックスでも知らせる (黒い窓を出さない、EN 版のショートカット用)。
 #>
@@ -66,6 +66,30 @@ function Resolve-ObserverFolder([string]$Folder, [string]$Kind, [string]$Usage) 
     }
     Ok "観測儀のフォルダーを確認しました ($($script:KindNames[$Kind])): $Folder"
     return @{ Folder = $Folder; Exe = $exe; Kind = $Kind }
+}
+
+<#
+ペアリングキー (航海日誌改の「MessageFlow 設定」に表示されるキー) の形か。base64url の 43 文字 = 32 バイト。
+#>
+function Test-PairingKey([string]$Key) {
+    if ($Key -cnotmatch '^[A-Za-z0-9_-]{43}$') { return $false }
+    try {
+        return ([Convert]::FromBase64String(($Key -replace '-', '+' -replace '_', '/') + '=')).Length -eq 32
+    } catch {
+        return $false
+    }
+}
+
+<#
+フックが読むペアリングキーが、設定されているか (環境変数 EO_MESSAGEFLOW_KEY か、settings.ini の key=)。
+#>
+function Test-HookKeySet([string]$SettingsFile) {
+    if ($env:EO_MESSAGEFLOW_KEY) { return (Test-PairingKey ($env:EO_MESSAGEFLOW_KEY -replace '\s', '')) }
+    if (-not (Test-Path -LiteralPath $SettingsFile)) { return $false }
+    foreach ($line in @(Get-Content -LiteralPath $SettingsFile -Encoding UTF8)) {
+        if ($line -match '^\s*key\s*=\s*(\S*)\s*$' -and (Test-PairingKey $Matches[1])) { return $true }
+    }
+    return $false
 }
 
 function Get-HookFileNames([string]$Kind) {

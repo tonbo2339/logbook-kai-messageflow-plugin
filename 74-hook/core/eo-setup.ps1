@@ -3,6 +3,7 @@
   1. 観測儀のフォルダーが、正しい場所かを確かめる (版は、フォルダーの中身から見分ける)
   2. フックをビルドする (まだ作っていなければ)
   3. ショートカットを、74-hook (setup.bat と同じ所) に作る (観測儀と同じアイコン)
+  4. ペアリングキーが未設定なら、set-key.bat で入力するよう知らせる (キーが無いと、フックは送らない)
 結果は [成功] [失敗] [注意] で知らせる。観測儀のフォルダーには、何も作らない・書き換えない。終了コード: 0 = 成功、1 = 失敗。
 
   -Folder <フォルダー>  ElectronicObserver.exe のあるフォルダー。省略すると、74-hook と同じ階層から探す
@@ -11,6 +12,7 @@
   -ShortcutDir       ショートカットを作る場所 (既定: 74-hook。setup.bat と同じ所)
   -HookDir           フックのある場所 (既定: このスクリプトのあるフォルダー。テスト用)
   -SkipBuild         ビルドしない (テスト用)
+  -SettingsFile      ペアリングキーを探す settings.ini (既定: 74-hook\settings.ini。テスト用)
 #>
 param(
     [string]$Folder = '',
@@ -18,7 +20,8 @@ param(
     [string]$SearchDir = '',
     [string]$ShortcutDir = '',
     [string]$HookDir = '',
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [string]$SettingsFile = ''
 )
 $ErrorActionPreference = 'Stop'
 # param の既定値の中では、$PSScriptRoot が空になる (PowerShell 5.1) ので、ここで入れる
@@ -27,6 +30,7 @@ if (-not $HookDir) { $HookDir = $PSScriptRoot }
 $RootDir = Split-Path $PSScriptRoot -Parent
 if (-not $ShortcutDir) { $ShortcutDir = $RootDir }
 if (-not $SearchDir) { $SearchDir = Split-Path $RootDir -Parent }
+if (-not $SettingsFile) { $SettingsFile = Join-Path $RootDir 'settings.ini' }
 . (Join-Path $PSScriptRoot 'eo-common.ps1')
 $Usage = 'setup.bat <観測儀のフォルダー>'
 
@@ -112,4 +116,11 @@ if ([string]::IsNullOrWhiteSpace($Folder)) {
 }
 
 foreach ($target in $targets) { Install-Target $target }
+
+# ---- 4. ペアリングキー ----
+if (Test-HookKeySet $SettingsFile) {
+    Ok 'ペアリングキーは設定済みです。'
+} else {
+    Warn 'ペアリングキーが未設定です。74-hook の set-key.bat を開いて、航海日誌改の「MessageFlow 設定」に表示されたキーを入力してください (キーが無いと、フックは航海日誌改へ送りません)。'
+}
 exit 0

@@ -6,7 +6,7 @@
 
 > 非公式のツールです。艦これの運営、航海日誌改、七四式電子観測儀の作者とは関係ありません。
 
-最終更新: 2026-12-06
+最終更新: 2026-12-13
 
 ## 構成
 
@@ -17,7 +17,7 @@
 | [`firefox-extension/`](./firefox-extension) ([導入方法](./firefox-extension/Firefox拡張の導入方法.md)) | Firefox から messageflow へ通信を送る拡張機能 (DevTools 不要) |
 | [`74-hook/`](./74-hook) ([導入方法](./74-hook/七四式フックの導入方法.md)) | 七四式電子観測儀 (岩川版・EN 版) から messageflow へ通信を送るフック |
 
-Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を開かずに使える) と、元の [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張 (F12 の DevTools を開いて使う) の、どちらでも使えます。
+Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を開かずに使える) を使います。元の [logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow) の Chrome 拡張 (F12 の DevTools を開いて使う) は、ペアリングキー (下の「ペアリングキー」) に対応していないため、このプラグインへは送れません。
 
 どれか 1 つを選んで、プラグインと組み合わせます。**送り手は同時に 2 つ使わないでください** (二重に送ってしまいます)。
 
@@ -27,7 +27,7 @@ Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を�
 2. 航海日誌改の `plugins` フォルダーに置きます。
 3. 航海日誌改を起動します。
 
-初回起動時に `config/messageflow.json` が自動生成されます。
+初回起動時に `config/messageflow.json` が自動生成されます。ペアリングキーも、このときに作られます。
 
 ### 何ができるか
 
@@ -37,19 +37,32 @@ Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を�
 - 「拡張」メニューの MessageFlow から、「MessageFlow 状態」ダイアログを開けます。接続状況や直近 5 分の処理件数の確認、「通信ログ表示」で通信ログ (`logs/messageflow_traffic.log`) の表示ができます。
 - 送り手との接続が切れたときに、音とポップアップで通知します (設定で ON/OFF と猶予を変更可)。
 - ポート番号・受け渡し方式・切断の通知・デバッグログは、ダイアログの「設定」から変えられます。ポート番号の変更は、航海日誌改の再起動後に反映されます。
+- ペアリングキーを知っている送り手からの通信だけを受け付けます (下の「ペアリングキー」)。
 
 設定の「通信内容を航海日誌改へ直接渡す (推奨)」を OFF にすると、元の logbook-kai-messageflow と同じく、航海日誌改のプロキシ経由で渡します。
+
+### ペアリングキー
+
+プラグインと送り手は、つないだあと、お互いに同じキーを知っていることを確認してから、通信をやり取りします。同じ PC の別のプログラムが航海日誌改のふりをして通信 (ログインの情報を含む) を受け取ったり、勝手に通信を送り込んだりできないようにするためです。キーそのものは、通信では送りません。
+
+1. 「拡張」メニューの MessageFlow から「MessageFlow 状態」を開き、「設定」を開きます。
+2. 「ペアリングキー」の「コピー」を押します。
+3. 送り手の設定に貼り付けます (Chrome 拡張と Firefox 拡張は設定画面、七四式フックは `74-hook\set-key.bat`)。
+
+キーは送り手ごとに 1 回入力すれば、そのまま使えます。「作り直す」を押すと、新しいキーになり、今つながっている送り手は切れます。そのときは、すべての送り手に新しいキーを入力し直してください。
 
 ### 接続の確認
 
 - タイトルバーが `[MessageFlow: 接続中]` / `[MessageFlow: 未接続]`
 - 「拡張」メニューの「MessageFlow (接続中)」/「MessageFlow (未接続)」 (● が緑なら接続中、赤なら未接続)
 
-`[MessageFlow: 未接続]` のままのときは、送り手が動いているか、プラグインと送り手のポート番号が同じかを確認してください。届いた通信は、「MessageFlow 状態」の「通信ログ表示」で確認できます。
+`[MessageFlow: 未接続]` のままのときは、送り手が動いているか、プラグインと送り手のポート番号とペアリングキーが同じかを確認してください。届いた通信は、「MessageFlow 状態」の「通信ログ表示」で確認できます。
 
 ## 送り手の導入
 
 通信の送り手 (Chrome 拡張・Firefox 拡張・七四式フック) の手順は、それぞれのフォルダーの「導入方法」にあります。航海日誌改、ブラウザ、七四式そのものの導入は、各アプリの公式の手順を参照してください。
+
+どの送り手にも、プラグインのペアリングキーを入力します (上の「ペアリングキー」)。キーが未設定のあいだ、送り手は航海日誌改へつなぎません。
 
 プラグイン側のポート番号を既定 (8890) から変更したときは、送り手側も同じ値に合わせてください (Chrome 拡張と Firefox 拡張は設定画面、七四式フックは `74-hook\change-port.bat`)。
 
@@ -57,7 +70,7 @@ Chrome / Edge で遊ぶ人は、このリポジトリの Chrome 拡張 (F12 を�
 
 ## 送り手のしくみ
 
-航海日誌改そのものは、ブラウザとサーバーのあいだに立つプロキシです。艦これは HTTPS で通信するので、あいだに立っても中身は読めません。そこで、messageflow の送り手は、どれも**暗号が解かれたあとの中身を、ブラウザ (またはブラウザを内蔵するアプリ) の中で読み**、同じ形の JSON にして、messageflow の `/api` `/image` `/imageJson` へ WebSocket (SockJS の形) で送ります。違うのは、どこで読むかだけです。
+航海日誌改そのものは、ブラウザとサーバーのあいだに立つプロキシです。艦これは HTTPS で通信するので、あいだに立っても中身は読めません。そこで、messageflow の送り手は、どれも**暗号が解かれたあとの中身を、ブラウザ (またはブラウザを内蔵するアプリ) の中で読み**、同じ形の JSON にして、messageflow の `/api` `/image` `/imageJson` へ WebSocket (SockJS の形) で送ります。違うのは、どこで読むかだけです。つないだら、送る前に、ペアリングキーでお互いを確認します (HMAC-SHA256 のチャレンジ・レスポンス)。
 
 ```mermaid
 flowchart LR
@@ -74,7 +87,7 @@ flowchart LR
 
 | 送り手 | どこで読むか | 読み方 | DevTools | 気をつけること |
 |---|---|---|---|---|
-| 元の Chrome 拡張 ([logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)) | DevTools | `chrome.devtools.network.onRequestFinished` で、ブラウザが受け取り終えた通信を読む | 必要 (F12 を開いたまま) | DevTools を閉じると送れない |
+| 元の Chrome 拡張 ([logbook-kai-messageflow](https://github.com/sakura0689/logbook-kai-messageflow)) | DevTools | `chrome.devtools.network.onRequestFinished` で、ブラウザが受け取り終えた通信を読む | 必要 (F12 を開いたまま) | DevTools を閉じると送れない。ペアリングキーに対応していないため、このプラグインへは送れない |
 | [Chrome 拡張](./chrome-extension/Chrome拡張の導入方法.md#仕組み) (このリポジトリ) | ゲームのページの中 | ページに挿入したスクリプトが、ゲームの `XMLHttpRequest` / `fetch` をラップして API の応答の写しを取る。画像・json は、読み込まれた URL をキャッシュから取り直す | 不要 | ゲームのページの中にスクリプトを挿入する方式 (ページ側から検出できる)。ゲームが API を XHR か fetch で呼ぶ実装に依存する。導入・更新したあとは、艦これのタブを読み込み直す |
 | [Firefox 拡張](./firefox-extension/Firefox拡張の導入方法.md#仕組み) | ブラウザの通信の層 | `webRequest.filterResponseData` で、応答がページに届く途中に割り込み、写しを取ってそのまま渡す (Firefox だけの機能) | 不要 | Firefox で遊ぶ必要がある |
 | [七四式フック](./74-hook/七四式フックの導入方法.md#しくみ) | 七四式電子観測儀のプロセスの中 | 観測儀の `APIObserver` のイベント (API) と、内蔵プロキシの `BeforeResponse` (画像・json) を購読する | 不要 | 観測儀の内部の名前に頼るので、観測儀の更新で使えなくなることがある |

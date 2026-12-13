@@ -16,6 +16,7 @@ using System.IO;
 using System.Linq.Expressions;
 using System.Net.WebSockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -81,6 +82,239 @@ namespace EoForward
         public static double ElapsedMs(long t0) { return (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency; }
     }
 
+    /// <summary>
+    /// 航海日誌改の返事 (SockJS の a[...] と、その中の JSON) を読むだけの、小さな道具。
+    /// 読むのは、文字列の配列と、入れ子の無いオブジェクトだけ。形が違えば null を返す。
+    /// </summary>
+    static class JsonRead
+    {
+        static void SkipSpace(string s, ref int pos)
+        {
+            while (pos < s.Length && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) pos++;
+        }
+
+        /// <summary>JSON の文字列を 1 つ読む (pos は先頭の " の位置。読み終えたら、閉じる " の次)。</summary>
+        static string ReadString(string s, ref int pos)
+        {
+            if (pos >= s.Length || s[pos] != '"') return null;
+            var sb = new StringBuilder();
+            pos++;
+            while (pos < s.Length)
+            {
+                char c = s[pos++];
+                if (c == '"') return sb.ToString();
+                if (c < 0x20) return null;
+                if (c != '\\') { sb.Append(c); continue; }
+                if (pos >= s.Length) return null;
+                char e = s[pos++];
+                switch (e)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        int code;
+                        if (pos + 4 > s.Length || !int.TryParse(s.Substring(pos, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out code)) return null;
+                        sb.Append((char)code);
+                        pos += 4;
+                        break;
+                    default: return null;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>JSON の文字列の配列 (SockJS の a[...] の [...]) を読む。</summary>
+        public static List<string> StringArray(string s)
+        {
+            if (s == null) return null;
+            int pos = 0;
+            SkipSpace(s, ref pos);
+            if (pos >= s.Length || s[pos] != '[') return null;
+            pos++;
+            var list = new List<string>();
+            SkipSpace(s, ref pos);
+            if (pos < s.Length && s[pos] == ']') pos++;
+            else
+            {
+                while (true)
+                {
+                    SkipSpace(s, ref pos);
+                    string item = ReadString(s, ref pos);
+                    if (item == null) return null;
+                    list.Add(item);
+                    SkipSpace(s, ref pos);
+                    if (pos >= s.Length) return null;
+                    if (s[pos] == ',') { pos++; continue; }
+                    if (s[pos] == ']') { pos++; break; }
+                    return null;
+                }
+            }
+            SkipSpace(s, ref pos);
+            return pos == s.Length ? list : null;
+        }
+
+        /// <summary>
+        /// 入れ子の無い JSON のオブジェクトを読む。値は、文字列ならその中身、数値・true・false・null なら書かれたままの文字。
+        /// 同じ名前が 2 回あれば、形が違うとみなす。
+        /// </summary>
+        public static Dictionary<string, string> FlatObject(string s)
+        {
+            if (s == null) return null;
+            int pos = 0;
+            SkipSpace(s, ref pos);
+            if (pos >= s.Length || s[pos] != '{') return null;
+            pos++;
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            SkipSpace(s, ref pos);
+            if (pos < s.Length && s[pos] == '}') pos++;
+            else
+            {
+                while (true)
+                {
+                    SkipSpace(s, ref pos);
+                    string name = ReadString(s, ref pos);
+                    if (name == null || values.ContainsKey(name)) return null;
+                    SkipSpace(s, ref pos);
+                    if (pos >= s.Length || s[pos] != ':') return null;
+                    pos++;
+                    SkipSpace(s, ref pos);
+                    string value;
+                    if (pos < s.Length && s[pos] == '"')
+                    {
+                        value = ReadString(s, ref pos);
+                        if (value == null) return null;
+                    }
+                    else
+                    {
+                        int start = pos;
+                        while (pos < s.Length && (char.IsLetterOrDigit(s[pos]) || s[pos] == '-' || s[pos] == '+' || s[pos] == '.')) pos++;
+                        if (pos == start) return null;
+                        value = s.Substring(start, pos - start);
+                    }
+                    values[name] = value;
+                    SkipSpace(s, ref pos);
+                    if (pos >= s.Length) return null;
+                    if (s[pos] == ',') { pos++; continue; }
+                    if (s[pos] == '}') { pos++; break; }
+                    return null;
+                }
+            }
+            SkipSpace(s, ref pos);
+            return pos == s.Length ? values : null;
+        }
+    }
+
+    /// <summary>
+    /// ペアリング (プロトコルのバージョン 1)。航海日誌改の messageflow プラグインが作ったキー (32 バイト・base64url の 43 文字) を、
+    /// set-key.bat で settings.ini に書いておく。つないだら、お互いにキーを知っていることを HMAC-SHA256 で確認してから送る (キーそのものは送らない)。
+    /// プラグインがキーを知っていると分かるまで、ためた通信 (api_token を含む) は送らない。
+    /// (セキュリティ監査 2026-12-13: "o" を返しただけの、ポートを先に使った別のプロセスへ送っていた)
+    /// プラグイン (PairingCrypto.java) と拡張機能 (lib.js) も、同じ計算をする。
+    /// </summary>
+    static class Pairing
+    {
+        public const int Version = 1;
+        static readonly Regex KeyText = new Regex(@"^[A-Za-z0-9_-]{43}$");
+        static readonly Regex NonceText = new Regex(@"^[A-Za-z0-9_-]{22}$");
+
+        public static string Encode(byte[] bytes)
+        {
+            return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+
+        static byte[] Decode(string text, Regex shape, int length)
+        {
+            if (text == null || !shape.IsMatch(text)) return null;
+            string b64 = text.Replace('-', '+').Replace('_', '/');
+            b64 += new string('=', (4 - b64.Length % 4) % 4);
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(b64);
+                return bytes.Length == length ? bytes : null;
+            }
+            catch (FormatException) { return null; }
+        }
+
+        /// <summary>キーの文字列 (空白・改行は取り除く) を 32 バイトにする。形が違えば null。</summary>
+        public static byte[] DecodeKey(string text)
+        {
+            return Decode(Regex.Replace(text ?? "", @"\s", ""), KeyText, 32);
+        }
+
+        public static byte[] DecodeNonce(string text) { return Decode(text, NonceText, 16); }
+        public static byte[] DecodeProof(string text) { return Decode(text, KeyText, 32); }
+
+        public static string NewNonce()
+        {
+            var bytes = new byte[16];
+            using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(bytes);
+            return Encode(bytes);
+        }
+
+        public static byte[] Hmac(byte[] key, string message)
+        {
+            using (var h = new HMACSHA256(key)) return h.ComputeHash(Encoding.UTF8.GetBytes(message));
+        }
+
+        /// <summary>プラグインが送る証明。</summary>
+        public static byte[] ServerProof(byte[] key, string clientNonce, string serverNonce) { return Hmac(key, "mf1|server|" + clientNonce + "|" + serverNonce); }
+
+        /// <summary>フックが送る証明。</summary>
+        public static byte[] ClientProof(byte[] key, string serverNonce, string clientNonce) { return Hmac(key, "mf1|client|" + serverNonce + "|" + clientNonce); }
+
+        /// <summary>2 つのバイト列が同じか。かかる時間が、中身によらない比べ方 (.NET Framework 4.8 には CryptographicOperations.FixedTimeEquals が無い)。</summary>
+        public static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        public static string HelloJson(string clientNonce)
+        {
+            return "{\"type\":\"mf-hello\",\"v\":" + Version + ",\"nonce\":" + J.Q(clientNonce) + "}";
+        }
+
+        public static string AuthJson(byte[] key, string serverNonce, string clientNonce)
+        {
+            return "{\"type\":\"mf-auth\",\"proof\":" + J.Q(Encode(ClientProof(key, serverNonce, clientNonce))) + "}";
+        }
+
+        /// <summary>
+        /// 航海日誌改の hello の返事 (SockJS の a[...] のフレーム) を読み、キーを知っていると証明できているかを確認する。
+        /// できていれば true と、プラグインの nonce を返す。
+        /// </summary>
+        public static bool VerifyServerHello(byte[] key, string clientNonce, string frame, out string serverNonce)
+        {
+            serverNonce = null;
+            if (key == null || frame == null || !frame.StartsWith("a")) return false;
+            var messages = JsonRead.StringArray(frame.Substring(1));
+            if (messages == null || messages.Count == 0) return false;
+            var reply = JsonRead.FlatObject(messages[0]);
+            string type, v, nonce, proof;
+            if (reply == null || !reply.TryGetValue("type", out type) || type != "mf-hello"
+                || !reply.TryGetValue("v", out v) || v != Version.ToString(CultureInfo.InvariantCulture)
+                || !reply.TryGetValue("nonce", out nonce) || DecodeNonce(nonce) == null
+                || !reply.TryGetValue("proof", out proof)) return false;
+            if (!FixedTimeEquals(ServerProof(key, clientNonce, nonce), DecodeProof(proof))) return false;
+            serverNonce = nonce;
+            return true;
+        }
+    }
+
+    /// <summary>航海日誌改 (のはずの相手) が、ペアリングキーを知っていると証明できなかった。</summary>
+    sealed class KeyMismatchException : IOException
+    {
+        public KeyMismatchException() : base("pairing key mismatch (the server could not prove the key; nothing was sent)") { }
+    }
+
     /// <summary>messageflow の 1 つの受け口 (/api など) へつなぐ、SockJS の WebSocket の窓口。つながるまでの分は溜める。</summary>
     sealed class SockJsChannel
     {
@@ -88,6 +322,8 @@ namespace EoForward
 
         readonly string path, host;
         readonly int port;
+        readonly byte[] key; // ペアリングキー (32 バイト)。null なら、つなぎにいかない
+        bool keyWarned;
         readonly object gate = new object();
         readonly LinkedList<Item> queue = new LinkedList<Item>();
         readonly AutoResetEvent signal = new AutoResetEvent(false);
@@ -111,9 +347,10 @@ namespace EoForward
 
         // 件数だけでなく、大きさ (バイト) にも上限をつける (画像は 1 件が数 MB。つながらないまま数百件ためると、メモリを食う)
         // sendTimeoutMs: 1 件を送るのに、これより長くかかったら (航海日誌改が固まったなど)、切って、つなぎ直す
-        public SockJsChannel(string host, int port, string path, int maxQueue = 500, long maxBytes = 64L * 1024 * 1024, int sendTimeoutMs = 30000)
+        // key: ペアリングキー (Settings.Key())。null なら、つなぎにいかない (送り待ちに、ためるだけ)
+        public SockJsChannel(string host, int port, string path, byte[] key, int maxQueue = 500, long maxBytes = 64L * 1024 * 1024, int sendTimeoutMs = 30000)
         {
-            this.host = host; this.port = port; this.path = path; this.maxQueue = maxQueue; this.maxBytes = maxBytes; this.sendTimeoutMs = sendTimeoutMs;
+            this.host = host; this.port = port; this.path = path; this.key = key; this.maxQueue = maxQueue; this.maxBytes = maxBytes; this.sendTimeoutMs = sendTimeoutMs;
         }
 
         static long SizeOf(string text) { return (long)text.Length * 2; }
@@ -122,11 +359,16 @@ namespace EoForward
         internal int QueueCount { get { lock (gate) return queue.Count; } }
         internal long QueueBytes { get { lock (gate) return queueBytes; } }
 
-        /// <summary>つなぎにいく (送るものが無くても、つながっているか分かるように)。</summary>
+        /// <summary>つなぎにいく (送るものが無くても、つながっているか分かるように)。キーが無ければ、つなぎにいかない。</summary>
         public void Start()
         {
             lock (gate)
             {
+                if (key == null)
+                {
+                    if (!keyWarned) { keyWarned = true; Log.Write("pairing key not set: " + path + " is not connected (run set-key.bat)"); }
+                    return;
+                }
                 if (thread == null)
                 {
                     thread = new Thread(Loop) { IsBackground = true, Name = "EoForward-" + path };
@@ -155,7 +397,7 @@ namespace EoForward
         /// <summary>受け取る 1 つのメッセージの大きさの上限。航海日誌改が返すのは "o"・"h"・"a[\"ok\"]"・"c[...]" だけで、どれも数十バイト。
         /// (航海日誌改のふりをした別のプロセスが大きな応答を返し続けても、観測儀のメモリーを使い切らせない。セキュリティ監査 2026-12-13)</summary>
         internal const int MaxReceiveBytes = 64 * 1024;
-        /// <summary>つなぐときと、最初の "o" を待つ時間の上限。</summary>
+        /// <summary>つなぐときと、最初の "o"・ペアリングの確認を待つ時間の上限。</summary>
         internal const int ConnectTimeoutMs = 10000;
 
         static string ReceiveText(WebSocket ws)
@@ -205,18 +447,46 @@ namespace EoForward
             }
         }
 
-        /// <summary>SockJS の WebSocket の形 (/{server}/{session}/websocket) でつなぎ、最初の "o" を待つ。</summary>
+        /// <summary>
+        /// SockJS の WebSocket の形 (/{server}/{session}/websocket) でつなぎ、最初の "o" を待って、ペアリングの確認をする。
+        /// 相手がキーを証明できなければ KeyMismatchException (何も送っていない。送り待ちは、そのまま残る)。
+        /// </summary>
         void Connect(ClientWebSocket ws)
         {
             string server = rnd.Next(1000).ToString("D3");
             string session = Guid.NewGuid().ToString("N").Substring(0, 8);
             var uri = new Uri("ws://" + host + ":" + port + path + "/" + server + "/" + session + "/websocket");
-            // つなぐのと最初の "o" を、時間の上限つきで待つ (相手が答えないまま止まっても、つなぎ直しへ戻る)
+            // つなぐのと最初の "o"・ペアリングの確認を、時間の上限つきで待つ (相手が答えないまま止まっても、つなぎ直しへ戻る)
             using (var cts = new CancellationTokenSource(ConnectTimeoutMs))
             {
                 ws.ConnectAsync(uri, cts.Token).Wait();
                 if (ReceiveText(ws, cts.Token) != "o") throw new IOException("unexpected first frame");
+                Pair(ws, cts.Token);
             }
+        }
+
+        /// <summary>
+        /// ペアリングの確認: hello を送り、航海日誌改の hello (証明つき) を確認してから、auth を送る。
+        /// 証明が合わなければ、auth も payload も送らずに、例外で戻る (Loop が切って、ふだんの間隔で、つなぎ直す)。
+        /// </summary>
+        void Pair(ClientWebSocket ws, CancellationToken cancel)
+        {
+            string clientNonce = Pairing.NewNonce();
+            SendFrame(ws, Pairing.HelloJson(clientNonce), cancel);
+            string frame;
+            do { frame = ReceiveText(ws, cancel); } while (frame == "h"); // 心拍は読み飛ばす
+            // 閉じた (航海日誌改の終了中・時間切れなど) のは、キーの不一致とは言えない。ふつうの切断として、つなぎ直す
+            if (frame == null || frame.StartsWith("c")) throw new IOException("closed during pairing");
+            string serverNonce;
+            if (!Pairing.VerifyServerHello(key, clientNonce, frame, out serverNonce)) throw new KeyMismatchException();
+            SendFrame(ws, Pairing.AuthJson(key, serverNonce, clientNonce), cancel);
+        }
+
+        /// <summary>SockJS のメッセージとして 1 つ送る (JSON の配列に包む)。</summary>
+        static void SendFrame(ClientWebSocket ws, string message, CancellationToken cancel)
+        {
+            var bytes = Encoding.UTF8.GetBytes("[" + J.Q(message) + "]");
+            ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cancel).Wait();
         }
 
         /// <summary>つながっている間、送り待ちを先頭から送る。切れたら (または送信が時間切れになったら) 戻る。</summary>
@@ -266,8 +536,8 @@ namespace EoForward
     }
 
     /// <summary>
-    /// 設定。環境変数があれば環境変数、なければ 74-hook\settings.ini (change-port.bat が書く)、どちらもなければ既定値。
-    /// settings.ini は「名前=値」の行 (port=8891、images=0)。; か # で始まる行は読み飛ばす。
+    /// 設定。環境変数があれば環境変数、なければ 74-hook\settings.ini (change-port.bat・set-key.bat が書く)、どちらもなければ既定値。
+    /// settings.ini は「名前=値」の行 (port=8891、images=0、key=ペアリングキー)。; か # で始まる行は読み飛ばす。
     /// </summary>
     static class Settings
     {
@@ -335,6 +605,24 @@ namespace EoForward
             string source;
             return Get("EO_FORWARD_IMAGES", "images", out source) != "0";
         }
+
+        /// <summary>
+        /// ペアリングキー (key= / EO_MESSAGEFLOW_KEY。set-key.bat が書く) の 32 バイト。
+        /// 無い・形が違うなら null (ログに書く。値そのものは書かない)。null のあいだは、航海日誌改へつなぎにいかない。
+        /// </summary>
+        public static byte[] Key()
+        {
+            string source;
+            string text = Get("EO_MESSAGEFLOW_KEY", "key", out source);
+            if (string.IsNullOrEmpty(text))
+            {
+                Log.Write("pairing key not set (run set-key.bat; nothing is sent until it is set)");
+                return null;
+            }
+            byte[] key = Pairing.DecodeKey(text);
+            if (key == null) Log.Write("invalid pairing key in " + source + " (run set-key.bat; nothing is sent until it is fixed)");
+            return key;
+        }
     }
 
     static class Log
@@ -376,11 +664,11 @@ namespace EoForward
         static SockJsChannel image, imageJson;
 
         /// <summary>送り先 (/image と /imageJson) を作る。つながる (つなぎ直す) たびに、送り済みの一覧を空にする。</summary>
-        public static void Init(string host, int port)
+        public static void Init(string host, int port, byte[] key)
         {
             // 画像は base64 の文字列で、すぐ膨らむので、送り待ちを小さめにする (航海日誌改なしで使っても、メモリを食いすぎない)
-            image = new SockJsChannel(host, port, "/image", 500, 32L * 1024 * 1024) { Opened = ClearSeen };
-            imageJson = new SockJsChannel(host, port, "/imageJson", 500, 16L * 1024 * 1024) { Opened = ClearSeen };
+            image = new SockJsChannel(host, port, "/image", key, 500, 32L * 1024 * 1024) { Opened = ClearSeen };
+            imageJson = new SockJsChannel(host, port, "/imageJson", key, 500, 16L * 1024 * 1024) { Opened = ClearSeen };
         }
 
         /// <summary>対象の画像・json だけ、本文を読んで、すぐ送る。e は SessionEventArgs (dynamic で読む)。</summary>
@@ -465,9 +753,10 @@ namespace EoForward
         public Hook()
         {
             int port = Settings.Port();
-            api = new SockJsChannel("127.0.0.1", port, "/api"); // localhost ではなく番号で (::1 を別のプロセスが先に使っていても、そちらへ送らない)
-            ImageTap.Init("127.0.0.1", port);
-            Log.Write("hook loaded (" + Environment.Version + "), messageflow port " + port);
+            byte[] key = Settings.Key();
+            api = new SockJsChannel("127.0.0.1", port, "/api", key); // localhost ではなく番号で (::1 を別のプロセスが先に使っていても、そちらへ送らない)
+            ImageTap.Init("127.0.0.1", port, key);
+            Log.Write("hook loaded (" + Environment.Version + "), messageflow port " + port + ", pairing key " + (key != null ? "set" : "NOT SET"));
             api.Start();
             var t = new Thread(Run) { IsBackground = true, Name = "EoForward" };
             t.Start();

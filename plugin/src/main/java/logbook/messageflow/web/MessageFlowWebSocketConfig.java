@@ -5,18 +5,17 @@ import java.io.StringReader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
-import org.springframework.web.socket.handler.TextWebSocketHandler;
 import org.springframework.web.socket.server.jetty.JettyRequestUpgradeStrategy;
 import org.springframework.web.socket.server.support.DefaultHandshakeHandler;
 
 import jakarta.json.Json;
 import jakarta.json.stream.JsonParser;
+import logbook.messageflow.config.MessageFlowConfig;
 import logbook.messageflow.queue.QueueHolder;
 import logbook.messageflow.util.RequestUri;
 
@@ -71,16 +70,30 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
         taskScheduler.initialize();
         sharedTaskScheduler = taskScheduler;
 
-        register(registry, new ApiWebSocketHandler(), "/api", handshakeHandler, taskScheduler);
-        register(registry, new ImageWebSocketHandler(), "/image", handshakeHandler, taskScheduler);
-        register(registry, new ImageJsonWebSocketHandler(), "/imageJson", handshakeHandler, taskScheduler);
+        // どの受け口も、まずペアリングの確認をして、済んだ接続のメッセージだけをキューに入れる (PairedWebSocketHandler)
+        java.util.function.Supplier<byte[]> key = () -> MessageFlowConfig.getInstance().getPairingKeyBytes();
+        java.util.concurrent.ScheduledExecutorService timer = taskScheduler.getScheduledExecutor();
+        register(registry, new PairedWebSocketHandler(WebSocketStatus.API, "API",
+                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getAPIQueue(), "API"),
+                key, timer, AUTH_TIMEOUT_MILLIS), "/api", handshakeHandler, taskScheduler);
+        register(registry, new PairedWebSocketHandler(WebSocketStatus.IMAGE, "Image",
+                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getImageQueue(), "Image"),
+                key, timer, AUTH_TIMEOUT_MILLIS), "/image", handshakeHandler, taskScheduler);
+        register(registry, new PairedWebSocketHandler(WebSocketStatus.IMAGE_JSON, "ImageJson",
+                (session, message) -> handleAndOffer(session, message, QueueHolder.getInstance().getImageJsonQueue(), "ImageJson"),
+                key, timer, AUTH_TIMEOUT_MILLIS), "/imageJson", handshakeHandler, taskScheduler);
     }
+
+    /** 接続してから、ペアリングの確認が済むまでの上限 */
+    static final long AUTH_TIMEOUT_MILLIS = 10_000;
 
     /**
      * つないでよい送り手の Origin。拡張機能 (Chrome・Firefox) のバックグラウンドからの接続だけ。
      * 七四式フック (C# の ClientWebSocket) は Origin を付けないので、Spring の決まりで通る (Origin の無い要求は同じオリジンとみなす)。
      * Web ページ (http・https の Origin) からは、つながせない。
      * (セキュリティ監査 2026-12-13: 元は "*" で、どの Web ページからでも API や画像を送り込めた)
+     * Origin の無い接続は、ブラウザ以外のどのローカルのプログラムからでも作れるので、つないだあとのペアリングの確認
+     * (PairedWebSocketHandler) で、キーを知っている送り手だけを受け付ける。
      */
     static final String[] ALLOWED_ORIGIN_PATTERNS = { "chrome-extension://*", "moz-extension://*" };
 
@@ -100,39 +113,6 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
                 .setHeartbeatTime(20000)
                 .setWebSocketEnabled(true)
                 .setStreamBytesLimit(32 * 1024 * 1024);
-    }
-
-    private static class ApiWebSocketHandler extends MyWebSocketHandler {
-        ApiWebSocketHandler() {
-            super(WebSocketStatus.API);
-        }
-
-        @Override
-        public void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-            handleAndOffer(session, message, QueueHolder.getInstance().getAPIQueue(), "API");
-        }
-    }
-
-    private static class ImageWebSocketHandler extends MyWebSocketHandler {
-        ImageWebSocketHandler() {
-            super(WebSocketStatus.IMAGE);
-        }
-
-        @Override
-        public void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-            handleAndOffer(session, message, QueueHolder.getInstance().getImageQueue(), "Image");
-        }
-    }
-
-    private static class ImageJsonWebSocketHandler extends MyWebSocketHandler {
-        ImageJsonWebSocketHandler() {
-            super(WebSocketStatus.IMAGE_JSON);
-        }
-
-        @Override
-        public void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
-            handleAndOffer(session, message, QueueHolder.getInstance().getImageJsonQueue(), "ImageJson");
-        }
     }
 
     private static void handleAndOffer(WebSocketSession session, TextMessage message,
@@ -161,32 +141,6 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
 
         trafficLogger.info("WebSocket受信(" + label + "): " + uri + " 受信バイト数 : " + payload.length());
         session.sendMessage(new TextMessage("ok"));
-    }
-
-    private static class MyWebSocketHandler extends TextWebSocketHandler {
-
-        private final WebSocketStatus status;
-
-        MyWebSocketHandler(WebSocketStatus status) {
-            this.status = status;
-        }
-
-        @Override
-        public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-            this.status.increment();
-            logger.info("Connection established: " + session.getId());
-        }
-
-        @Override
-        public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
-            this.status.decrement();
-            logger.info("Connection closed: " + session.getId() + ", Status: " + status);
-        }
-
-        @Override
-        public void handleTransportError(WebSocketSession session, Throwable exception) throws Exception {
-            logger.error("Transport error: " + exception.getMessage());
-        }
     }
 
     /**

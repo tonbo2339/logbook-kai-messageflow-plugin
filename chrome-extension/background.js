@@ -1,11 +1,12 @@
 // Chrome / Edge 版の service worker。
 // ゲームのページ (hook.js → relay.js) から届いた通信を、航海日誌改の messageflow プラグインへ送る。
-import { buildPayload, CHANNEL_PATH, SockJsChannel } from './lib.js';
+import { buildPayload, CHANNEL_PATH, decodeKey, normalizeKey, SockJsChannel } from './lib.js';
 
 const NAME = 'logbook-messageflow-chrome';
 
 // messageflow プラグインの待ち受けポートの既定値 (設定画面で変えられる。chrome.storage.local の port)
 const DEFAULT_PORT = 8890;
+// ペアリングキーは、設定画面で入力してもらう (chrome.storage.local の pairingKey)。無ければ、つなぎにいかない
 
 // 再接続の間隔 (ms)。延ばさず一定にする (航海日誌改をあとから起動しても、すぐつながるように)
 const RETRY_DELAY = 3000;
@@ -29,12 +30,24 @@ const all = () => Object.values(channels);
 let paused = false;
 
 // ---- ツールバーのアイコン ----
-// 3 本すべてつながっていれば緑の ✓、一時停止中は灰色の II、それ以外は何も出さない
+// 3 本すべてつながっていれば緑の ✓、一時停止中は灰色の II、キーの問題 (未設定・不一致) は赤の KEY、それ以外は何も出さない
 function showState() {
   if (paused) {
     chrome.action.setBadgeText({ text: 'II' });
     chrome.action.setBadgeBackgroundColor({ color: '#757575' });
     chrome.action.setTitle({ title: `${NAME}: 一時停止中 (クリックで再開)` });
+    return;
+  }
+  const keyProblem = all().some((c) => c.authError === 'nokey') ? 'nokey'
+    : all().some((c) => c.authError === 'mismatch') ? 'mismatch' : null;
+  if (keyProblem) {
+    chrome.action.setBadgeText({ text: 'KEY' });
+    chrome.action.setBadgeBackgroundColor({ color: '#c62828' });
+    chrome.action.setTitle({
+      title: keyProblem === 'nokey'
+        ? `${NAME}: ペアリングキーが未設定です (右クリック →「オプション」で入力)`
+        : `${NAME}: ペアリングキーが航海日誌改と一致しません (右クリック →「オプション」で入力し直す)`,
+    });
     return;
   }
   const open = all().filter((c) => c.state === 'open').length;
@@ -64,16 +77,32 @@ function setPort(port) {
   startAll();
 }
 
+// キーが変わったら、つなぎ直す (ためた分は残す。新しいキーで確認してから送る)
+function setKey(value) {
+  const key = normalizeKey(value);
+  for (const c of all()) {
+    if (c.key !== key) {
+      c.close();
+      c.key = key;
+    }
+  }
+  startAll();
+  showState();
+}
+
 // ---- 起動時: 設定を読んでから、つなぎにいく ----
 const ready = (async () => {
   try {
     const [local, session] = await Promise.all([
-      chrome.storage.local.get('port'),
+      chrome.storage.local.get(['port', 'pairingKey']),
       chrome.storage.session.get('paused'),
     ]);
     paused = session.paused === true;
     if (validPort(local.port)) {
       all().forEach((c) => { c.port = local.port; });
+    }
+    if (decodeKey(local.pairingKey)) {
+      all().forEach((c) => { c.key = normalizeKey(local.pairingKey); });
     }
   } catch (e) {
     // 読めなければ既定値で動く
@@ -108,10 +137,13 @@ chrome.action.onClicked.addListener(async () => {
   showState();
 });
 
-// ---- 設定画面でポートが変わったら、つなぎ直す ----
+// ---- 設定画面でポート・キーが変わったら、つなぎ直す ----
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.port && validPort(changes.port.newValue)) {
     ready.then(() => setPort(changes.port.newValue));
+  }
+  if (area === 'local' && changes.pairingKey) {
+    ready.then(() => setKey(changes.pairingKey.newValue));
   }
 });
 

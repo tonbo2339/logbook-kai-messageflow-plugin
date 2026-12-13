@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <title>logbook-messageflow-chrome の設定</title>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 24px; max-width: 32em; }
+    body { font-family: system-ui, sans-serif; margin: 24px; max-width: 36em; }
     label { display: block; margin: 12px 0 4px; font-weight: bold; }
     input { width: 8em; padding: 4px; font-size: 1em; }
+    input#key { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; margin-bottom: 4px; }
     button { margin-left: 8px; padding: 4px 12px; font-size: 1em; }
+    #key + button { margin-left: 0; }
     #msg { margin-top: 12px; min-height: 1.5em; }
     .ok { color: #2e7d32; }
     .ng { color: #c62828; }
@@ -20,8 +22,12 @@
   <input id="port" type="number" min="1" max="65535" step="1">
   <button id="save" type="button">保存</button>
   <button id="reset" type="button">既定 (8890) に戻す</button>
+  <label for="key">ペアリングキー</label>
+  <input id="key" type="text" autocomplete="off" spellcheck="false">
+  <button id="save-key" type="button">キーを保存</button>
   <div id="msg" role="status"></div>
   <p><small>航海日誌改の messageflow の設定のポート番号と同じ値にします (既定は 8890)。保存すると、すぐにつなぎ直します。</small></p>
-  <script src="options.js"></script>
+  <p><small>ペアリングキーは、航海日誌改の「MessageFlow 設定」に表示されるキーです。コピーして、そのまま貼り付けます。キーが同じでないと、航海日誌改へ送りません。</small></p>
+  <script type="module" src="options.js"></script>
 </body>
 </html>
