@@ -190,6 +190,51 @@ class PairedWebSocketHandlerTest {
     }
 
     @Test
+    void idleLegacySessionIsEvictedWhenCapIsReached() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, true);
+        int before = PairedWebSocketHandler.legacySessions();
+        List<FakeSession> admitted = new java.util.ArrayList<>();
+        for (int i = before; i < PairedWebSocketHandler.MAX_LEGACY_SESSIONS; i++) {
+            FakeSession s = new FakeSession(handler);
+            handler.afterConnectionEstablished(s);
+            handler.handleTextMessage(s, new TextMessage(PAYLOAD));
+            admitted.add(s);
+        }
+        // 1 本だけ、最近も送っている (黙っていない)
+        this.clockOffset.addAndGet(PairedWebSocketHandler.LEGACY_IDLE_EVICT_NANOS + 1_000_000L);
+        FakeSession active = admitted.get(admitted.size() - 1);
+        handler.handleTextMessage(active, new TextMessage(PAYLOAD));
+
+        FakeSession next = new FakeSession(handler);
+        handler.afterConnectionEstablished(next);
+        handler.handleTextMessage(next, new TextMessage(PAYLOAD));
+        assertTrue(next.isOpen(), "長く黙っている接続を閉じて、新しい送り手を受け付ける");
+        assertEquals(CloseStatus.POLICY_VIOLATION, admitted.get(0).closeStatus, "いちばん古い、黙っている接続を閉じる");
+        assertTrue(active.isOpen(), "送っている接続は閉じない");
+        assertEquals(PairedWebSocketHandler.MAX_LEGACY_SESSIONS, PairedWebSocketHandler.legacySessions());
+
+        next.close(CloseStatus.NORMAL);
+        for (FakeSession s : admitted) {
+            if (s.isOpen()) {
+                s.close(CloseStatus.NORMAL);
+            }
+        }
+        assertEquals(before, PairedWebSocketHandler.legacySessions());
+    }
+
+    @Test
+    void legacyCountIsNotLeakedWhenTheSessionClosedConcurrently() throws Exception {
+        int before = PairedWebSocketHandler.legacySessions();
+        PairedWebSocketHandler handler = handler(10_000, true);
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        // 最初のメッセージを処理している間に、別のスレッドが閉じた (afterConnectionClosed は、まだ印が無いので戻さない)
+        session.close(CloseStatus.NORMAL);
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertEquals(before, PairedWebSocketHandler.legacySessions(), "閉じた接続は数えない (数がずれたままにならない)");
+    }
+
+    @Test
     void failedHelloNeverFallsBackToLegacy() throws Exception {
         PairedWebSocketHandler handler = handler(10_000, true);
         // 形の違う hello (nonce が 15 バイト)

@@ -34,7 +34,8 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちが 1 秒より古ければ、それを閉じて新しい接続を受け付ける
  * (キーの無いプログラムが確認待ちで埋めても、送り手は入れるように)。どれも 1 秒より新しければ、新しい接続のほうを断る
  * (確認待ちを素早く回し続けても、確認の途中の送り手を追い出せないように)</li>
- * <li>ペアリングなしで受け付けた接続は MAX_LEGACY_SESSIONS 本まで。超えたら、新しい接続のほうを断る</li>
+ * <li>ペアリングなしで受け付けた接続は MAX_LEGACY_SESSIONS 本まで。超えたら、60 秒より長く黙っている接続を閉じて受け付け、
+ * そういう接続が無ければ、新しい接続のほうを断る</li>
  * <li>証明は、接続を受けたポートと受け口 (path) に結びつける ({@link PairingHandshake})</li>
  * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続と、
  * ペアリングに対応していない送り手として受け付けた接続 (最初のメッセージのあと) を数える</li>
@@ -66,9 +67,12 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     /**
      * ペアリングなしで受け付けた接続の数の上限 (3 つの受け口の合計)。送り手は 1 つにつき 3 本なので、4 つ分。
      * 受け付けたあとは確認待ちから外れるので、別に数える (キーの無いプログラムが、受け付けられた接続を大量に持ち続けないように。
-     * 差分レビュー 2026-12-13)。超えたら、新しい接続のほうを断る
+     * 差分レビュー 2026-12-13)。上限に達したら、LEGACY_IDLE_EVICT_NANOS より長く何も送っていない接続を閉じて受け付ける
+     * (キーの無いプログラムが黙った接続で埋めても、本物の送り手が入れるように)。そういう接続が無ければ、新しい接続のほうを断る
      */
     static final int MAX_LEGACY_SESSIONS = 12;
+    /** 上限に達したとき、閉じてよいペアリングなしの接続の、何も送っていない時間 */
+    static final long LEGACY_IDLE_EVICT_NANOS = TimeUnit.SECONDS.toNanos(60);
     private static final AtomicInteger LEGACY_SESSIONS = new AtomicInteger();
     /** 確認待ちの接続と、できた時刻 (System.nanoTime。古い順)。PENDING_SESSIONS で同期する */
     private static final Map<WebSocketSession, Long> PENDING_SESSIONS = new LinkedHashMap<>();
@@ -86,6 +90,8 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private static final String ATTR_HANDLER = PairedWebSocketHandler.class.getName() + ".handler";
     /** ペアリングなしで受け付けた接続 (LEGACY_SESSIONS に数えた) の印。閉じたときに数を戻す */
     private static final String ATTR_LEGACY = PairedWebSocketHandler.class.getName() + ".legacy";
+    /** ペアリングなしの接続が、最後にメッセージを送ってきた時刻 (clock) */
+    private static final String ATTR_LAST_ACTIVITY = PairedWebSocketHandler.class.getName() + ".lastActivity";
 
     /** 確認が済んだあとのメッセージを渡す先 */
     @FunctionalInterface
@@ -242,6 +248,9 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         if (handshake.isAuthenticated()) {
+            if (session.getAttributes().containsKey(ATTR_LEGACY)) {
+                session.getAttributes().put(ATTR_LAST_ACTIVITY, this.clock.getAsLong());
+            }
             this.payloadHandler.handle(session, message);
             return;
         }
@@ -279,11 +288,10 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
         OPEN_SESSIONS.remove(session);
         cancelTimeout(session);
-        if (session.getAttributes().remove(ATTR_LEGACY) != null) {
-            LEGACY_SESSIONS.decrementAndGet();
-        }
         AtomicInteger phase = phaseOf(session);
         int before = phase != null ? phase.getAndSet(PHASE_CLOSED) : PHASE_CLOSED;
+        // 閉じた印 (PHASE_CLOSED) を付けてから、数を戻す (admitLegacy は、印を付けてから閉じたかを見るので、どちらかが必ず戻す)
+        releaseLegacy(session);
         if (before == PHASE_PENDING) {
             removePending(session);
             logger.debug("Connection closed: " + session.getId() + ", Status: " + closeStatus);
@@ -302,14 +310,56 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    /** ペアリングなしの接続の上限の中なら、数えて印を付ける。上限なら false (数えない) */
-    private static boolean admitLegacy(WebSocketSession session) {
+    /**
+     * ペアリングなしの接続として数えて、印を付ける。上限に達していたら、長く黙っている接続を閉じて受け付ける。
+     * そういう接続が無いとき・この接続がもう閉じていたときは false (数えない)
+     */
+    private boolean admitLegacy(WebSocketSession session) {
         if (LEGACY_SESSIONS.incrementAndGet() > MAX_LEGACY_SESSIONS) {
             LEGACY_SESSIONS.decrementAndGet();
+            WebSocketSession idle = oldestIdleLegacy();
+            if (idle == null) {
+                return false;
+            }
+            logger.info("長く使われていない、ペアリングなしの接続を閉じました (" + idle.getAttributes().getOrDefault(ATTR_LABEL, this.label)
+                    + "): " + idle.getId());
+            closeQuietly(idle); // 閉じた接続の分は、その afterConnectionClosed が戻す (一時的に上限を 1 つ超えることがある)
+            LEGACY_SESSIONS.incrementAndGet();
+        }
+        session.getAttributes().put(ATTR_LAST_ACTIVITY, this.clock.getAsLong());
+        session.getAttributes().put(ATTR_LEGACY, Boolean.TRUE);
+        // 別のスレッドで同時に閉じていたら、afterConnectionClosed が印を見落としているので、ここで戻す
+        AtomicInteger phase = phaseOf(session);
+        if ((phase != null && phase.get() == PHASE_CLOSED) || !session.isOpen()) {
+            releaseLegacy(session);
             return false;
         }
-        session.getAttributes().put(ATTR_LEGACY, Boolean.TRUE);
         return true;
+    }
+
+    /** ペアリングなしの接続の印を外して、数を戻す (印が残っているときだけ。2 度は戻さない) */
+    private static void releaseLegacy(WebSocketSession session) {
+        if (session.getAttributes().remove(ATTR_LEGACY) != null) {
+            LEGACY_SESSIONS.decrementAndGet();
+        }
+    }
+
+    /** ペアリングなしの接続のうち、LEGACY_IDLE_EVICT_NANOS より長く黙っている、いちばん古いもの。無ければ null */
+    private WebSocketSession oldestIdleLegacy() {
+        long now = this.clock.getAsLong();
+        WebSocketSession oldest = null;
+        long oldestAt = Long.MAX_VALUE;
+        for (WebSocketSession s : OPEN_SESSIONS) {
+            if (!s.getAttributes().containsKey(ATTR_LEGACY)) {
+                continue;
+            }
+            Object at = s.getAttributes().get(ATTR_LAST_ACTIVITY);
+            if (at instanceof Long && now - (Long) at > LEGACY_IDLE_EVICT_NANOS && (Long) at < oldestAt) {
+                oldest = s;
+                oldestAt = (Long) at;
+            }
+        }
+        return oldest;
     }
 
     /** ペアリングなしで受け付けた接続の数 (テスト用) */
