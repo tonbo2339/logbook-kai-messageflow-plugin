@@ -1,14 +1,19 @@
 package logbook.messageflow.queue;
 
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-
 public class QueueHolder {
     private static final QueueHolder INSTANCE = new QueueHolder();
 
-    private final BlockingQueue<String> apiQueue = new LinkedBlockingQueue<>();
-    private final BlockingQueue<String> imageQueue = new LinkedBlockingQueue<>();
-    private final BlockingQueue<String> imageJsonQueue = new LinkedBlockingQueue<>();
+    // 受け取ったメッセージをためておく上限 (件数・文字数)。上限を超える分は受け取らない (PayloadQueue)。
+    // ふだんは consumer がすぐ取り出すので、たまるのは数件。航海日誌改が止まっている間にたまる分と、
+    // 1 つの接続が送り続ける分で、メモリーを使い切らせないための値 (画像は Base64 なので、1 文字 = 1 バイト程度)
+    private static final int MAX_ITEMS = 2000;
+    private static final long MAX_API_CHARS = 64L * 1024 * 1024;
+    private static final long MAX_IMAGE_CHARS = 128L * 1024 * 1024;
+    private static final long MAX_IMAGE_JSON_CHARS = 64L * 1024 * 1024;
+
+    private final PayloadQueue apiQueue = new PayloadQueue(MAX_ITEMS, MAX_API_CHARS);
+    private final PayloadQueue imageQueue = new PayloadQueue(MAX_ITEMS, MAX_IMAGE_CHARS);
+    private final PayloadQueue imageJsonQueue = new PayloadQueue(MAX_ITEMS, MAX_IMAGE_JSON_CHARS);
 
     private volatile boolean isShuttingDown = false;
 
@@ -19,15 +24,15 @@ public class QueueHolder {
         return INSTANCE;
     }
 
-    public BlockingQueue<String> getAPIQueue() {
+    public PayloadQueue getAPIQueue() {
         return this.apiQueue;
     }
 
-    public BlockingQueue<String> getImageQueue() {
+    public PayloadQueue getImageQueue() {
         return this.imageQueue;
     }
 
-    public BlockingQueue<String> getImageJsonQueue() {
+    public PayloadQueue getImageJsonQueue() {
         return this.imageJsonQueue;
     }
 

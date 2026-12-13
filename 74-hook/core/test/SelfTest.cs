@@ -88,10 +88,12 @@ static class SelfTest
         public readonly List<string> Paths = new List<string>();
         readonly HttpListener listener = new HttpListener();
         readonly bool silent;
-        /// <summary>silent: つないだあと、何も読まない (固まった航海日誌改の真似)。</summary>
-        public FakeServer(bool silent = false)
+        readonly string first;
+        /// <summary>silent: つないだあと、何も読まない (固まった航海日誌改の真似)。first: 最初に送るフレーム (既定は "o")。</summary>
+        public FakeServer(bool silent = false, string first = "o")
         {
             this.silent = silent;
+            this.first = first;
             var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             probe.Start();
             Port = ((IPEndPoint)probe.LocalEndpoint).Port;
@@ -118,7 +120,7 @@ static class SelfTest
                 var wsc = await ctx.AcceptWebSocketAsync(null);
                 var ws = wsc.WebSocket;
                 lock (Paths) Paths.Add(ctx.Request.Url.AbsolutePath);
-                await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes("o")), WebSocketMessageType.Text, true, CancellationToken.None);
+                await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(first)), WebSocketMessageType.Text, true, CancellationToken.None);
                 if (silent) { await Task.Delay(Timeout.Infinite); return; }
                 var buf = new byte[1 << 16];
                 var sb = new StringBuilder();
@@ -174,6 +176,19 @@ static class SelfTest
             for (int i = 0; i < 160 && paths < 2; i++) { await Task.Delay(50); lock (server.Paths) paths = server.Paths.Count; }
             Check(paths >= 2, "送るのが止まったら、時間切れで切って、つなぎ直す");
             Check(ch.QueueCount == 1, "時間切れになったものは、捨てずに、送り待ちに残す");
+        }
+
+        // 航海日誌改のふりをした相手が、大きすぎるフレームを返したら、つながったことにしない (メモリーを使い切らせない。セキュリティ監査 2026-12-13)
+        using (var server = new FakeServer(false, new string('x', SockJsChannel.MaxReceiveBytes + 1)))
+        {
+            var ch = new SockJsChannel("localhost", server.Port, "/api");
+            int openedCount = 0;
+            ch.Opened = () => Interlocked.Increment(ref openedCount);
+            ch.Start();
+            int paths = 0;
+            for (int i = 0; i < 100 && paths < 1; i++) { await Task.Delay(50); lock (server.Paths) paths = server.Paths.Count; }
+            await Task.Delay(500);
+            Check(paths >= 1 && openedCount == 0, "大きすぎる最初のフレームを返す相手には、つながったことにしない");
         }
 
         // 画像の窓口がつながったら、送り済みの一覧を空にする (航海日誌改の再起動のあと、送り直せるように)

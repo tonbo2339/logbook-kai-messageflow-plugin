@@ -20,6 +20,25 @@ export function classify(url) {
   return null;
 }
 
+/**
+ * 通信を始めたのが艦これのゲームのページ (*.kancolle-server.com のフレーム) か。
+ * ほかのサイトのページが艦これのサーバーへ送った通信 (送る内容をそのページが決められる) は、航海日誌改へ送らない。
+ * Chrome 版は、hook.js が *.kancolle-server.com のフレームでだけ動くので、同じ範囲になる。(セキュリティ監査 2026-12-13)
+ * details = webRequest の details (documentUrl = 読み込むフレームの URL、originUrl = 通信を始めた資源の URL)
+ */
+export function fromGamePage(details) {
+  const page = details.documentUrl || details.originUrl;
+  if (!page) {
+    return false;
+  }
+  try {
+    const host = new URL(page).hostname;
+    return host.endsWith('.kancolle-server.com');
+  } catch (e) {
+    return false;
+  }
+}
+
 /** webRequest の requestBody → 送信内容の文字列 (POST の本文)。 */
 export function requestBodyToString(requestBody) {
   if (!requestBody) {

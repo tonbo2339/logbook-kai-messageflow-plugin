@@ -18,6 +18,7 @@ import org.springframework.web.socket.server.support.DefaultHandshakeHandler;
 import jakarta.json.Json;
 import jakarta.json.stream.JsonParser;
 import logbook.messageflow.queue.QueueHolder;
+import logbook.messageflow.util.RequestUri;
 
 /**
  * 元 logbook-kai-messageflow の WebSocketConfig を移植したものです。
@@ -70,27 +71,30 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
         taskScheduler.initialize();
         sharedTaskScheduler = taskScheduler;
 
-        registry.addHandler(new ApiWebSocketHandler(), "/api")
-                .setHandshakeHandler(handshakeHandler)
-                .setAllowedOriginPatterns("*")
-                .withSockJS()
-                .setTaskScheduler(taskScheduler)
-                .setHeartbeatTime(20000)
-                .setWebSocketEnabled(true)
-                .setStreamBytesLimit(32 * 1024 * 1024);
+        register(registry, new ApiWebSocketHandler(), "/api", handshakeHandler, taskScheduler);
+        register(registry, new ImageWebSocketHandler(), "/image", handshakeHandler, taskScheduler);
+        register(registry, new ImageJsonWebSocketHandler(), "/imageJson", handshakeHandler, taskScheduler);
+    }
 
-        registry.addHandler(new ImageWebSocketHandler(), "/image")
-                .setHandshakeHandler(handshakeHandler)
-                .setAllowedOriginPatterns("*")
-                .withSockJS()
-                .setTaskScheduler(taskScheduler)
-                .setHeartbeatTime(20000)
-                .setWebSocketEnabled(true)
-                .setStreamBytesLimit(32 * 1024 * 1024);
+    /**
+     * つないでよい送り手の Origin。拡張機能 (Chrome・Firefox) のバックグラウンドからの接続だけ。
+     * 七四式フック (C# の ClientWebSocket) は Origin を付けないので、Spring の決まりで通る (Origin の無い要求は同じオリジンとみなす)。
+     * Web ページ (http・https の Origin) からは、つながせない。
+     * (セキュリティ監査 2026-12-13: 元は "*" で、どの Web ページからでも API や画像を送り込めた)
+     */
+    static final String[] ALLOWED_ORIGIN_PATTERNS = { "chrome-extension://*", "moz-extension://*" };
 
-        registry.addHandler(new ImageJsonWebSocketHandler(), "/imageJson")
+    /**
+     * 1 つの受け口を登録する。
+     * SockJS の HTTP の送り方 (xhr_send など。本文の大きさの上限が効かない) は、SockJsTransportFilter で止める
+     * (setTransportHandlers で WebSocket だけにすると、ServletContext が WebSocket の部品に渡らなくなるため、使わない)。
+     */
+    private static void register(WebSocketHandlerRegistry registry, org.springframework.web.socket.WebSocketHandler handler,
+            String path, DefaultHandshakeHandler handshakeHandler,
+            org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler taskScheduler) {
+        registry.addHandler(handler, path)
                 .setHandshakeHandler(handshakeHandler)
-                .setAllowedOriginPatterns("*")
+                .setAllowedOriginPatterns(ALLOWED_ORIGIN_PATTERNS)
                 .withSockJS()
                 .setTaskScheduler(taskScheduler)
                 .setHeartbeatTime(20000)
@@ -132,7 +136,7 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
     }
 
     private static void handleAndOffer(WebSocketSession session, TextMessage message,
-            java.util.Queue<String> queue, String label) throws Exception {
+            logbook.messageflow.queue.PayloadQueue queue, String label) throws Exception {
         String payload = message.getPayload();
         if (logger.isDebugEnabled()) {
             logger.debug(label + " received message size : " + payload.length());
@@ -146,9 +150,14 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
 
         payload = addReceivedTime(payload);
 
-        String uri = extractUri(payload);
+        String uri = RequestUri.forLog(extractUri(payload));
 
-        queue.offer(payload);
+        // ためる上限を超えるときは受け取らない (航海日誌改が止まっている・送られすぎ。PayloadQueue)
+        if (!queue.offer(payload)) {
+            logger.warn(label + " のキューがいっぱいのため、受け取りませんでした: " + uri);
+            session.sendMessage(new TextMessage("busy"));
+            return;
+        }
 
         trafficLogger.info("WebSocket受信(" + label + "): " + uri + " 受信バイト数 : " + payload.length());
         session.sendMessage(new TextMessage("ok"));

@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import logbook.messageflow.cache.CacheHolder;
 import logbook.messageflow.queue.QueueName;
+import logbook.messageflow.util.RequestUri;
 
 import javax.servlet.http.HttpServletRequest;
 
@@ -39,48 +40,67 @@ public class ServerController {
     @RequestMapping(value = "/kcsapi/**", method = { RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT,
             RequestMethod.DELETE })
     public ResponseEntity<?> handleApiRequests(HttpServletRequest request) {
+        if (!fromLocalHostName(request)) {
+            return forbidden();
+        }
         String uri = request.getRequestURI();
-        trafficLogger.info("Server機能処理開始(API): " + uri);
+        trafficLogger.info("Server機能処理開始(API): " + RequestUri.forLog(uri));
         String hashKey = request.getHeader("x-koukainissikai");
 
         CacheHolder<String, String> cacheHolder = CacheHolder.getInstance(QueueName.API);
-        String responseBody = cacheHolder.get(hashKey);
+        String responseBody = cacheHolder.take(hashKey);
         if (responseBody == null) {
             return cacheMiss(hashKey);
         }
 
         byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
-        trafficLogger.info("Server機能処理完了(API): " + uri + " APIDataSize " + body.length);
+        trafficLogger.info("Server機能処理完了(API): " + RequestUri.forLog(uri) + " APIDataSize " + body.length);
         return ok(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8), body);
     }
 
     @GetMapping(value = "/kcs2/**")
     public ResponseEntity<?> handleResourcesRequests(HttpServletRequest request) {
+        if (!fromLocalHostName(request)) {
+            return forbidden();
+        }
         String uri = request.getRequestURI();
-        trafficLogger.info("Server機能処理開始(Resource): " + uri);
+        trafficLogger.info("Server機能処理開始(Resource): " + RequestUri.forLog(uri));
         String hashKey = request.getHeader("x-koukainissikai");
         String sendType = request.getHeader("x-koukainissikai-sendtype");
 
         if ("image".equals(sendType)) {
             CacheHolder<String, String> cacheHolder = CacheHolder.getInstance(QueueName.IMAGE);
-            String responseBody = cacheHolder.get(hashKey);
+            String responseBody = cacheHolder.take(hashKey);
             if (responseBody == null) {
                 return cacheMiss(hashKey);
             }
             byte[] imageBytes = Base64.getDecoder().decode(responseBody);
-            trafficLogger.info("Server機能処理完了(Resource): " + uri + " ImageDataSize " + imageBytes.length);
+            trafficLogger.info("Server機能処理完了(Resource): " + RequestUri.forLog(uri) + " ImageDataSize " + imageBytes.length);
             return ok(MediaType.IMAGE_PNG, imageBytes);
         } else if ("json".equals(sendType)) {
             CacheHolder<String, String> cacheHolder = CacheHolder.getInstance(QueueName.IMAGEJSON);
-            String responseBody = cacheHolder.get(hashKey);
+            String responseBody = cacheHolder.take(hashKey);
             if (responseBody == null) {
                 return cacheMiss(hashKey);
             }
             byte[] body = responseBody.getBytes(StandardCharsets.UTF_8);
-            trafficLogger.info("Server機能処理完了(Resource): " + uri + " ImageJsonDataSize " + body.length);
+            trafficLogger.info("Server機能処理完了(Resource): " + RequestUri.forLog(uri) + " ImageJsonDataSize " + body.length);
             return ok(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8), body);
         }
         return ResponseEntity.ok().body("");
+    }
+
+    /**
+     * Host が localhost か 127.0.0.1 か (master のプロキシは Host: localhost:<port> で折り返してくる)。
+     * ほかの名前 (DNS の書き換えで 127.0.0.1 を指すようにした、Web ページのドメインなど) からの要求には答えない。
+     */
+    private static boolean fromLocalHostName(HttpServletRequest request) {
+        String host = request.getServerName();
+        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host);
+    }
+
+    private static ResponseEntity<String> forbidden() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).contentType(MediaType.TEXT_PLAIN).body("Forbidden");
     }
 
     private static ResponseEntity<byte[]> ok(MediaType contentType, byte[] body) {
@@ -95,9 +115,9 @@ public class ServerController {
     }
 
     private static ResponseEntity<String> cacheMiss(String hashKey) {
-        logger.warn("Cache miss for key: " + hashKey);
+        logger.warn("Cache miss for key: " + RequestUri.forLog(hashKey));
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .contentType(MediaType.TEXT_PLAIN)
-                .body("No data found : " + hashKey);
+                .body("No data found");
     }
 }

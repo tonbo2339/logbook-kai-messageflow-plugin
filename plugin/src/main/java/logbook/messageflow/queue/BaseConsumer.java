@@ -3,7 +3,6 @@ package logbook.messageflow.queue;
 import java.io.StringReader;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
@@ -16,6 +15,7 @@ import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
 import logbook.messageflow.config.MessageFlowConfig;
 import logbook.messageflow.dispatch.DirectDispatcher;
+import logbook.messageflow.util.RequestUri;
 
 /**
  * Queueに溜まったChrome拡張からの通信内容を1件ずつ取り出し、master へ渡します。
@@ -36,12 +36,12 @@ public abstract class BaseConsumer implements Runnable {
     private static final long POLL_TIMEOUT_MILLIS = 100;
 
     private final QueueName queueName;
-    private final BlockingQueue<String> queue;
+    private final PayloadQueue queue;
 
     private volatile boolean running = true;
     private volatile boolean isShutDown = false;
 
-    protected BaseConsumer(BlockingQueue<String> queue, QueueName queueName) {
+    protected BaseConsumer(PayloadQueue queue, QueueName queueName) {
         this.queue = queue;
         this.queueName = queueName;
     }
@@ -74,7 +74,8 @@ public abstract class BaseConsumer implements Runnable {
                         }
                         sendData(json);
                     } catch (Exception e) {
-                        logger.error(this.queueName + " : " + data, e);
+                        // 中身は丸ごと書かない (最大 20 MB。送り手の値でログを埋めさせない)。長さと先頭だけ
+                        logger.error(this.queueName + " : " + data.length() + " 文字: " + RequestUri.forLog(data), e);
                     }
                 } else {
                     QueueStatus.ensureCurrentMinuteExists(this.queueName);
@@ -103,22 +104,31 @@ public abstract class BaseConsumer implements Runnable {
         if (!expectedMethod().equals(method)) {
             return;
         }
+        // 直接・互換のどちらにも渡す前に、ゲームの通信の形の uri だけを通す (RequestUri の説明を参照)
+        String logUri = RequestUri.forLog(uri);
+        if (!RequestUri.isAllowed(uri, uriPrefix()) || !RequestUri.isAllowedQuery(getJsonToString(json, "queryString"))) {
+            logger.warn(label() + ": ゲームの通信ではない uri のため捨てました: " + logUri);
+            return;
+        }
         String responseBody = getJsonToString(json, "responseBody");
 
-        trafficLogger.info("通信処理開始(" + label() + "): " + uri);
+        trafficLogger.info("通信処理開始(" + label() + "): " + logUri);
         try {
             if (MessageFlowConfig.getInstance().isDirectDispatch() && DirectDispatcher.isAvailable()) {
                 int handled = dispatchDirect(json, method, uri, responseBody);
-                trafficLogger.info("通信処理終了(" + label() + ", 直接): " + uri
+                trafficLogger.info("通信処理終了(" + label() + ", 直接): " + logUri
                         + (handled == 0 ? " (処理対象のリスナーなし)" : ""));
             } else {
                 sendViaProxy(json, uri, responseBody);
-                trafficLogger.info("通信処理終了(" + label() + "): " + uri);
+                trafficLogger.info("通信処理終了(" + label() + "): " + logUri);
             }
         } catch (Exception e) {
-            logger.error(label() + "通信に失敗しました: " + uri, e);
+            logger.error(label() + "通信に失敗しました: " + logUri, e);
         }
     }
+
+    /** 受け付ける uri の接頭辞 (API は /kcsapi/、画像・JSON は /kcs2/) */
+    protected abstract String uriPrefix();
 
     private int dispatchDirect(JsonObject json, String method, String uri, String responseBody) {
         String now = String.valueOf(System.currentTimeMillis());
@@ -136,7 +146,7 @@ public abstract class BaseConsumer implements Runnable {
         String postData = "POST".equals(method) ? getJsonToString(json, "postData") : null;
         byte[] body = decodeResponseBody(responseBody);
         if (logger.isDebugEnabled()) {
-            logger.debug(label() + " 直接受け渡し uri=" + uri + " size=" + body.length);
+            logger.debug(label() + " 直接受け渡し uri=" + RequestUri.forLog(uri) + " size=" + body.length);
         }
         return DirectDispatcher.dispatch(method, uri, queryString.isEmpty() ? null : queryString, postData,
                 requestHeaders, responseContentType(), body, responseHeaders);
@@ -159,6 +169,14 @@ public abstract class BaseConsumer implements Runnable {
 
     protected QueueName getQueueName() {
         return this.queueName;
+    }
+
+    /**
+     * 互換モードで、応答をキャッシュに置くときのキー。推測できない乱数にする
+     * (元は「キューの名前 + 時刻」で、ほかのプロセスが ServerController から読めた。セキュリティ監査 2026-12-13)
+     */
+    protected String newCacheKey() {
+        return this.queueName + java.util.UUID.randomUUID().toString();
     }
 
     public void stop() {

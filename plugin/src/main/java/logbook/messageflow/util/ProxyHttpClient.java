@@ -84,13 +84,43 @@ public final class ProxyHttpClient {
         }
     }
 
-    private static String resolveUrl(String uri) {
-        if (uri != null && (uri.startsWith("http://") || uri.startsWith("https://"))) {
-            return uri;
+    /**
+     * 送り先の URL。送り先は、いつも同じ PC の master のプロキシ (localhost:<kaiport>) で、uri はパスとしてだけ使う。
+     * (セキュリティ監査 2026-12-13: 元は uri が http:// で始まると、そのまま別のホストへ送っていた。
+     *  uri は BaseConsumer で /kcsapi/・/kcs2/ で始まるものだけに絞ってあるが、ここでも絶対 URL は受け付けない)
+     */
+    static String resolveUrl(String uri) {
+        if (uri == null || !uri.startsWith("/") || uri.startsWith("//") || uri.contains("://")) {
+            throw new IllegalArgumentException("uri はパスだけ: " + RequestUri.forLog(uri));
         }
         int proxyPort = MessageFlowConfig.getInstance().getKoukainissikaiPort();
-        String path = (uri != null && uri.startsWith("/")) ? uri : "/" + uri;
-        return "http://localhost:" + proxyPort + path;
+        return "http://localhost:" + proxyPort + uri;
+    }
+
+    /**
+     * 送る前のチェック: master のプロキシが、この航海日誌改の中で動いているか。
+     * 動いていない (ポートを別のプロセスに先に取られて、起動に失敗したなど) ときに送ると、
+     * api_token を含む本文が、そのポートを持つ別のプロセスへ渡ってしまう。そのため、送らずに例外にする。
+     * master のプロキシのスレッド (logbook.internal.proxy.ProxyHolder) は、待ち受けに失敗すると終わる。
+     */
+    static void requireMasterProxy() {
+        Boolean alive = masterProxyAlive();
+        if (alive == null) {
+            throw new IllegalStateException("航海日誌改のプロキシの状態が分からないため、互換モードでは送りません (直接受け渡しを使ってください)");
+        }
+        if (!alive) {
+            throw new IllegalStateException("航海日誌改のプロキシが動いていないため、送りません (ポートがほかのプログラムに使われていないか確認してください)");
+        }
+    }
+
+    /** master のプロキシのスレッドが動いているか。調べられない (古い master など) ときは null */
+    private static Boolean masterProxyAlive() {
+        try {
+            Object thread = Class.forName("logbook.internal.proxy.ProxyHolder").getMethod("getInstance").invoke(null);
+            return thread instanceof Thread t ? t.isAlive() : null;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return null;
+        }
     }
 
     private static void applyHeaders(Request request, Map<String, String> headers) {
@@ -106,6 +136,7 @@ public final class ProxyHttpClient {
     }
 
     private static ContentResponse send(Request request) throws Exception {
+        requireMasterProxy();
         FutureResponseListener listener = new FutureResponseListener(request, MAX_RESPONSE_BYTES);
         request.send(listener);
         ContentResponse response;

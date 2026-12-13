@@ -1,7 +1,7 @@
 // Firefox 版。webRequest.filterResponseData で、艦これの応答をそのまま (ページには手を入れず) 読み、
 // 航海日誌改の messageflow プラグインへ送る。DevTools・証明書は要らない。
 import { buildPayload, CHANNEL_PATH, SockJsChannel } from './lib.js';
-import { buildMessage, classify, concat, createSeen, requestBodyToString, resourceKey } from './capture.js';
+import { buildMessage, classify, concat, createSeen, fromGamePage, requestBodyToString, resourceKey } from './capture.js';
 
 // messageflow プラグインの待ち受けポートの既定値 (設定画面で変えられる)
 const DEFAULT_PORT = 8890;
@@ -117,7 +117,7 @@ browser.webRequest.onBeforeRequest.addListener(
       return {};
     }
     const kind = classify(details.url);
-    if (!kind) {
+    if (!kind || !fromGamePage(details)) {
       return {};
     }
     // 画像・json は、すでに送ったものなら、読まない (API は、毎回送る)

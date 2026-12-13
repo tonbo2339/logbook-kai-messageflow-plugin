@@ -4,7 +4,9 @@ import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
 import org.apache.logging.log4j.core.appender.RollingFileAppender;
+import org.apache.logging.log4j.core.appender.rolling.CompositeTriggeringPolicy;
 import org.apache.logging.log4j.core.appender.rolling.DefaultRolloverStrategy;
+import org.apache.logging.log4j.core.appender.rolling.SizeBasedTriggeringPolicy;
 import org.apache.logging.log4j.core.appender.rolling.TimeBasedTriggeringPolicy;
 import org.apache.logging.log4j.core.appender.rolling.action.Action;
 import org.apache.logging.log4j.core.appender.rolling.action.DeleteAction;
@@ -29,6 +31,8 @@ final class TrafficLogConfigurer {
 
     static final String LOGGER_NAME = "logbook.traffic";
     private static final String APPENDER_NAME = "MESSAGEFLOW_TRAFFIC";
+    /** 1 ファイルの大きさの上限 (これを超えたら切り替える) */
+    private static final String MAX_FILE_SIZE = "20 MB";
 
     private TrafficLogConfigurer() {
     }
@@ -43,7 +47,8 @@ final class TrafficLogConfigurer {
 
         PatternLayout layout = PatternLayout.newBuilder()
                 .withConfiguration(config)
-                .withPattern("%d{yyyy.MM.dd HH:mm:ss.SSS} %m%n")
+                // %enc{%m}{CRLF}: 本文の改行を \r \n の文字にして書く (送り手の値で、偽のログの行を作らせない)
+                .withPattern("%d{yyyy.MM.dd HH:mm:ss.SSS} %enc{%m}{CRLF}%n")
                 .withCharset(java.nio.charset.StandardCharsets.UTF_8)
                 .build();
 
@@ -62,8 +67,11 @@ final class TrafficLogConfigurer {
                 .setConfiguration(config)
                 .setLayout(layout)
                 .withFileName("logs/messageflow_traffic.log")
-                .withFilePattern("logs/%d{yyyy-MM}/messageflow_traffic-%d{yyyy-MM-dd}.log")
-                .withPolicy(TimeBasedTriggeringPolicy.newBuilder().build())
+                // 日ごとに加えて、20 MB を超えたら切り替える (1 日に大量に書かれても、残る 5 ファイル分までしかディスクを使わない)。
+                // 同じ日に何度も切り替わるので、名前に番号 (%i) を付ける
+                .withFilePattern("logs/%d{yyyy-MM}/messageflow_traffic-%d{yyyy-MM-dd}-%i.log")
+                .withPolicy(CompositeTriggeringPolicy.createPolicy(TimeBasedTriggeringPolicy.newBuilder().build(),
+                        SizeBasedTriggeringPolicy.createPolicy(MAX_FILE_SIZE)))
                 .withStrategy(strategy)
                 .build();
         appender.start();

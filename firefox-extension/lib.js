@@ -32,7 +32,7 @@ export const CHANNEL_PATH = {
 export class SockJsChannel {
   constructor(path, options = {}) {
     this.path = path;
-    this.host = options.host || 'localhost';
+    this.host = options.host || '127.0.0.1'; // localhost ではなく番号で (::1 を別のプロセスが先に使っていても、そちらへ送らない)
     this.port = options.port || 8890;
     this.WebSocketImpl = options.WebSocketImpl || WebSocket;
     this.onState = options.onState || (() => {});

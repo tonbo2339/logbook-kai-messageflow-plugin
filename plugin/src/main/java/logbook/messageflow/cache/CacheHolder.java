@@ -46,6 +46,21 @@ public class CacheHolder<K, V> {
         return this.cache.get(key);
     }
 
+    /**
+     * 取り出して消す (1 回だけ読める)。ServerController が master のプロキシに返したあとは、もう読ませない。
+     * key が null なら null
+     */
+    public synchronized V take(K key) {
+        if (key == null) {
+            return null;
+        }
+        V value = this.cache.remove(key);
+        if (value != null) {
+            this.accessQueue.remove(key);
+        }
+        return value;
+    }
+
     public synchronized ConcurrentHashMap<K, V> getAll() {
         return new ConcurrentHashMap<>(this.cache);
     }

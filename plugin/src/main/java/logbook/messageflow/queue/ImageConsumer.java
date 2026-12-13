@@ -3,7 +3,6 @@ package logbook.messageflow.queue;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -11,20 +10,25 @@ import org.apache.logging.log4j.Logger;
 import jakarta.json.JsonObject;
 import logbook.messageflow.cache.CacheHolder;
 import logbook.messageflow.config.MessageFlowConfig;
-import logbook.messageflow.util.DateTimeUtils;
 import logbook.messageflow.util.ProxyHttpClient;
+import logbook.messageflow.util.RequestUri;
 
 public class ImageConsumer extends BaseConsumer {
 
     private static final Logger logger = LogManager.getLogger(ImageConsumer.class);
 
-    public ImageConsumer(BlockingQueue<String> queue, QueueName queueName) {
+    public ImageConsumer(PayloadQueue queue, QueueName queueName) {
         super(queue, queueName);
     }
 
     @Override
     protected String expectedMethod() {
         return "GET";
+    }
+
+    @Override
+    protected String uriPrefix() {
+        return RequestUri.RESOURCE_PREFIX;
     }
 
     @Override
@@ -45,7 +49,7 @@ public class ImageConsumer extends BaseConsumer {
 
     @Override
     protected void sendViaProxy(JsonObject json, String uri, String responseBody) throws Exception {
-        String hashKey = getQueueName() + DateTimeUtils.getCurrentTimestamp();
+        String hashKey = newCacheKey();
         CacheHolder<String, String> cacheHolder = CacheHolder.getInstance(QueueName.IMAGE);
         cacheHolder.put(hashKey, responseBody);
 

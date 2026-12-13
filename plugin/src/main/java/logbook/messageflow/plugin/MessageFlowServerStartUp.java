@@ -20,6 +20,7 @@ import logbook.messageflow.queue.ImageJsonConsumer;
 import logbook.messageflow.queue.QueueHolder;
 import logbook.messageflow.queue.QueueName;
 import logbook.messageflow.web.MessageFlowWebAppConfig;
+import logbook.messageflow.web.SockJsTransportFilter;
 import logbook.plugin.lifecycle.StartUp;
 
 /**
@@ -121,11 +122,14 @@ public class MessageFlowServerStartUp implements StartUp {
         jettyServer.addBean(scheduler);
         org.eclipse.jetty.server.ServerConnector connector = new org.eclipse.jetty.server.ServerConnector(jettyServer);
         connector.setPort(port);
-        connector.setHost("localhost");
+        connector.setHost("127.0.0.1"); // 送り手も 127.0.0.1 へつなぐ (localhost だと ::1 と 127.0.0.1 のどちらになるかが環境で変わる)
         jettyServer.setConnectors(new org.eclipse.jetty.server.Connector[] { connector });
 
         ServletContextHandler contextHandler = new ServletContextHandler(ServletContextHandler.SESSIONS);
         contextHandler.setContextPath("/");
+        // SockJS の受け口へは WebSocket の接続だけを通す (HTTP の送り方は本文の大きさの上限が効かない。SockJsTransportFilter)
+        contextHandler.addFilter(new org.eclipse.jetty.servlet.FilterHolder(new SockJsTransportFilter()), "/*",
+                java.util.EnumSet.of(javax.servlet.DispatcherType.REQUEST));
 
         // 重要: SpringのWebSocket機能(JettyRequestUpgradeStrategy)は、
         // refresh()実行時に自分が所属するJetty Serverを参照しようとするため、
@@ -216,7 +220,7 @@ public class MessageFlowServerStartUp implements StartUp {
         }
     }
 
-    private static void safelyShutdown(ExecutorService executorService, java.util.Queue<String> queue, QueueName queueName) {
+    private static void safelyShutdown(ExecutorService executorService, logbook.messageflow.queue.PayloadQueue queue, QueueName queueName) {
         if (executorService == null) {
             return;
         }

@@ -3,7 +3,6 @@ package logbook.messageflow.queue;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -11,20 +10,25 @@ import org.apache.logging.log4j.Logger;
 import jakarta.json.JsonObject;
 import logbook.messageflow.cache.CacheHolder;
 import logbook.messageflow.config.MessageFlowConfig;
-import logbook.messageflow.util.DateTimeUtils;
 import logbook.messageflow.util.ProxyHttpClient;
+import logbook.messageflow.util.RequestUri;
 
 public class ApiConsumer extends BaseConsumer {
 
     private static final Logger logger = LogManager.getLogger(ApiConsumer.class);
 
-    public ApiConsumer(BlockingQueue<String> queue, QueueName queueName) {
+    public ApiConsumer(PayloadQueue queue, QueueName queueName) {
         super(queue, queueName);
     }
 
     @Override
     protected String expectedMethod() {
         return "POST";
+    }
+
+    @Override
+    protected String uriPrefix() {
+        return RequestUri.API_PREFIX;
     }
 
     @Override
@@ -47,7 +51,7 @@ public class ApiConsumer extends BaseConsumer {
     protected void sendViaProxy(JsonObject json, String uri, String responseBody) throws Exception {
         String postData = getJsonToString(json, "postData");
 
-        String hashKey = getQueueName() + DateTimeUtils.getCurrentTimestamp();
+        String hashKey = newCacheKey();
         CacheHolder<String, String> cacheHolder = CacheHolder.getInstance(QueueName.API);
         cacheHolder.put(hashKey, responseBody);
 

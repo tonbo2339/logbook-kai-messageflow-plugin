@@ -152,14 +152,28 @@ namespace EoForward
             signal.Set();
         }
 
+        /// <summary>受け取る 1 つのメッセージの大きさの上限。航海日誌改が返すのは "o"・"h"・"a[\"ok\"]"・"c[...]" だけで、どれも数十バイト。
+        /// (航海日誌改のふりをした別のプロセスが大きな応答を返し続けても、観測儀のメモリーを使い切らせない。セキュリティ監査 2026-12-13)</summary>
+        internal const int MaxReceiveBytes = 64 * 1024;
+        /// <summary>つなぐときと、最初の "o" を待つ時間の上限。</summary>
+        internal const int ConnectTimeoutMs = 10000;
+
         static string ReceiveText(WebSocket ws)
+        {
+            return ReceiveText(ws, CancellationToken.None);
+        }
+
+        static string ReceiveText(WebSocket ws, CancellationToken cancel)
         {
             var buf = new byte[8192];
             var sb = new StringBuilder();
+            int total = 0;
             while (true)
             {
-                var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), CancellationToken.None).Result;
+                var r = ws.ReceiveAsync(new ArraySegment<byte>(buf), cancel).Result;
                 if (r.MessageType == WebSocketMessageType.Close) return null;
+                total += r.Count;
+                if (total > MaxReceiveBytes) throw new IOException("too large frame");
                 sb.Append(Encoding.UTF8.GetString(buf, 0, r.Count));
                 if (r.EndOfMessage) return sb.ToString();
             }
@@ -197,8 +211,12 @@ namespace EoForward
             string server = rnd.Next(1000).ToString("D3");
             string session = Guid.NewGuid().ToString("N").Substring(0, 8);
             var uri = new Uri("ws://" + host + ":" + port + path + "/" + server + "/" + session + "/websocket");
-            ws.ConnectAsync(uri, CancellationToken.None).Wait();
-            if (ReceiveText(ws) != "o") throw new IOException("unexpected first frame");
+            // つなぐのと最初の "o" を、時間の上限つきで待つ (相手が答えないまま止まっても、つなぎ直しへ戻る)
+            using (var cts = new CancellationTokenSource(ConnectTimeoutMs))
+            {
+                ws.ConnectAsync(uri, cts.Token).Wait();
+                if (ReceiveText(ws, cts.Token) != "o") throw new IOException("unexpected first frame");
+            }
         }
 
         /// <summary>つながっている間、送り待ちを先頭から送る。切れたら (または送信が時間切れになったら) 戻る。</summary>
@@ -376,6 +394,8 @@ namespace EoForward
                 int status = ev.HttpClient.Response.StatusCode;
                 if (url == null || !Resource.IsMatch(url) || status != 200) return;
                 var uri = new Uri(url);
+                // 艦これのサーバーの画像・json だけ (観測儀のプロキシを通る、ほかのサイトの /kcs2/ は送らない。拡張機能と同じ決まり)
+                if (!uri.Host.EndsWith(".kancolle-server.com", StringComparison.OrdinalIgnoreCase)) return;
                 key = uri.AbsolutePath + uri.Query;
                 lock (seen)
                 {
@@ -445,8 +465,8 @@ namespace EoForward
         public Hook()
         {
             int port = Settings.Port();
-            api = new SockJsChannel("localhost", port, "/api");
-            ImageTap.Init("localhost", port);
+            api = new SockJsChannel("127.0.0.1", port, "/api"); // localhost ではなく番号で (::1 を別のプロセスが先に使っていても、そちらへ送らない)
+            ImageTap.Init("127.0.0.1", port);
             Log.Write("hook loaded (" + Environment.Version + "), messageflow port " + port);
             api.Start();
             var t = new Thread(Run) { IsBackground = true, Name = "EoForward" };
