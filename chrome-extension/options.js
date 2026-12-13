@@ -15,7 +15,7 @@ chrome.storage.local.get(['port', 'pairingKey']).then((saved) => {
   input.value = Number.isInteger(saved.port) ? saved.port : DEFAULT_PORT;
   keyInput.value = saved.pairingKey || '';
   if (!decodeKey(saved.pairingKey)) {
-    show('ペアリングキーが未設定です。航海日誌改の「MessageFlow 設定」に表示されたキーを貼り付けて、保存してください。', false);
+    show('ペアリングキーが未設定です。航海日誌改の「MessageFlow 設定」に表示されるキーを貼り付けて保存してください。', false);
   }
 });
 
@@ -34,11 +34,11 @@ async function saveKey(value) {
   const key = normalizeKey(value);
   keyInput.value = key;
   if (!decodeKey(key)) {
-    show('キーの形が正しくありません。航海日誌改に表示されたキー (43 文字) を、そのまま貼り付けてください。', false);
+    show('キーの形式が正しくありません。航海日誌改に表示されるキー (43 文字) をそのまま貼り付けてください。', false);
     return;
   }
   await chrome.storage.local.set({ pairingKey: key });
-  show('キーを保存しました。つなぎ直します。', true);
+  show('キーを保存しました。再接続します。', true);
 }
 
 document.getElementById('save').addEventListener('click', () => save(input.value));

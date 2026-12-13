@@ -32,18 +32,18 @@ try {
     Check (($lines -contains "key=$TestKey") -and ($lines -contains 'port=8891') -and ($lines -contains 'images=0') -and ($lines -contains '; comment')) 'key= の行を書き、ほかの行は残す'
     Check ($r.Text -notmatch [regex]::Escape($TestKey)) 'キーの値そのものは、画面に出さない'
     $r = Run $keyScript @('-Key', "  $($TestKey.Substring(0, 20))`r`n$($TestKey.Substring(20))  ", '-File', $ini)
-    Check ($r.Code -eq 0 -and $r.Text -match '今のペアリングキー: 設定済み' -and @(Get-Content -LiteralPath $ini -Encoding UTF8 | Where-Object { $_ -match '^key=' }).Count -eq 1) '貼り付けの空白・改行は取り除く。key= の行は 1 つだけ'
+    Check ($r.Code -eq 0 -and $r.Text -match '現在のペアリングキー: 設定済み' -and @(Get-Content -LiteralPath $ini -Encoding UTF8 | Where-Object { $_ -match '^key=' }).Count -eq 1) '貼り付けの空白・改行は取り除く。key= の行は 1 つだけ'
 
     $before = [IO.File]::ReadAllText($ini)
     foreach ($bad in @('short', ($TestKey + 'A'), ($TestKey + '='), $TestKey.Replace('A', '+'))) {
         $r = Run $keyScript @('-Key', $bad, '-File', $ini)
-        Check ($r.Code -eq 1 -and $r.Text -match '形が正しくありません') "形の違うキーは断る: $($bad.Length) 文字"
+        Check ($r.Code -eq 1 -and $r.Text -match 'キーの形式が正しくありません') "形の違うキーは断る: $($bad.Length) 文字"
     }
     Check ([IO.File]::ReadAllText($ini) -eq $before) '断ったときは、settings.ini を変えない'
 
     $fresh = Join-Path $root 'fresh.ini'
     $r = Run $keyScript @('-Key', $TestKey, '-File', $fresh)
-    Check ($r.Code -eq 0 -and $r.Text -match '今のペアリングキー: 未設定' -and (Get-Content -LiteralPath $fresh -Encoding UTF8) -contains "key=$TestKey") 'settings.ini が無ければ、作る'
+    Check ($r.Code -eq 0 -and $r.Text -match '現在のペアリングキー: 未設定' -and (Get-Content -LiteralPath $fresh -Encoding UTF8) -contains "key=$TestKey") 'settings.ini が無ければ、作る'
 
     Write-Host 'eo-setup.ps1 (ペアリングキーの知らせ)'
     $eo = Join-Path $root 'eo'

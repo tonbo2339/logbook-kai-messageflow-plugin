@@ -17,18 +17,18 @@ foreach ($line in $lines) {
     if ($line -match '^\s*key\s*=\s*(\S*)\s*$') { $current = $Matches[1] }
 }
 # キーの値そのものは、画面に出さない
-Write-Host "今のペアリングキー: $(if (Test-PairingKey $current) { '設定済み' } else { '未設定' })"
+Write-Host "現在のペアリングキー: $(if (Test-PairingKey $current) { '設定済み' } else { '未設定' })"
 
 if (-not $PSBoundParameters.ContainsKey('Key')) {
     $Key = Read-Host 'ペアリングキーを貼り付けて Enter (航海日誌改の「MessageFlow 設定」に表示されるキー)'
 }
 $Key = "$Key" -replace '\s', ''
 if (-not (Test-PairingKey $Key)) {
-    Fail 'キーの形が正しくありません。航海日誌改に表示されたキー (43 文字) を、そのまま貼り付けてください。'
+    Fail 'キーの形式が正しくありません。航海日誌改に表示されるキー (43 文字) をそのまま貼り付けてください。'
 }
 
 $kept = @($lines | Where-Object { $_ -notmatch '^\s*key\s*=' })
-if ($kept.Count -eq 0) { $kept = @('; 七四式フックの設定 (change-port.bat・set-key.bat で変えられる)') }
+if ($kept.Count -eq 0) { $kept = @('; 七四式フックの設定 (change-port.bat・set-key.bat で変更できます)') }
 try {
     Set-Content -LiteralPath $File -Value ($kept + "key=$Key") -Encoding UTF8
 } catch {
@@ -37,11 +37,11 @@ try {
 Ok "ペアリングキーを保存しました ($File)。"
 
 if ($env:EO_MESSAGEFLOW_KEY) {
-    Warn '環境変数 EO_MESSAGEFLOW_KEY が設定されています。環境変数のほうが優先されるので、使わないなら消してください。'
+    Warn '環境変数 EO_MESSAGEFLOW_KEY が設定されています。環境変数が優先されるため、使わない場合は削除してください。'
 }
 if (Get-Process -Name 'ElectronicObserver', 'EoLauncher' -ErrorAction SilentlyContinue) {
-    Warn '観測儀が起動しています。いったん閉じて、ショートカットから起動し直すと効きます。'
+    Warn '観測儀が起動中です。いったん閉じて、ショートカットから起動し直すと反映されます。'
 } else {
-    Ok '次に観測儀をショートカットから起動したときから効きます。'
+    Ok '次に観測儀をショートカットから起動したときから反映されます。'
 }
 exit 0

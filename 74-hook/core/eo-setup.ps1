@@ -121,6 +121,6 @@ foreach ($target in $targets) { Install-Target $target }
 if (Test-HookKeySet $SettingsFile) {
     Ok 'ペアリングキーは設定済みです。'
 } else {
-    Warn 'ペアリングキーが未設定です。74-hook の set-key.bat を開いて、航海日誌改の「MessageFlow 設定」に表示されたキーを入力してください (キーが無いと、フックは航海日誌改へ送りません)。'
+    Warn 'ペアリングキーが未設定です。74-hook の set-key.bat を実行して、航海日誌改の「MessageFlow 設定」に表示されるキーを入力してください (キーがないと航海日誌改へ送信されません)。'
 }
 exit 0

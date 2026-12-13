@@ -157,14 +157,14 @@ public final class MessageFlowSettingsDialog {
             confirm.initOwner(stage);
             confirm.setTitle("MessageFlow 設定");
             confirm.setHeaderText(null);
-            confirm.setContentText("ペアリングキーを作り直します。今つながっている送り手は切れ、"
-                    + "すべての送り手に新しいキーを入力し直すまで、つながりません。よろしいですか？");
+            confirm.setContentText("ペアリングキーを作り直します。接続中の送り手は切断され、"
+                    + "すべての送り手に新しいキーを入力し直すまで接続できません。よろしいですか？");
             if (confirm.showAndWait().filter(ButtonType.OK::equals).isEmpty()) {
                 return;
             }
             String newKey = config.regeneratePairingKey();
             if (newKey == null) {
-                errorLabel.setText("設定ファイルに保存できなかったため、キーは作り直していません (今のキーのままです)。");
+                errorLabel.setText("設定ファイルに保存できなかったため、キーは作り直していません (現在のキーのままです)。");
                 return;
             }
             keyField.setText(newKey);
