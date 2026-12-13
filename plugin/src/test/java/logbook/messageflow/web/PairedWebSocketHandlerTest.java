@@ -16,7 +16,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -57,13 +59,72 @@ class PairedWebSocketHandlerTest {
 
     /** acceptUnpaired: ペアリングに対応していない送り手からも受け付けるか (acceptUnpairedSenders) */
     private PairedWebSocketHandler handler(long timeoutMillis, boolean acceptUnpaired) {
+        return handler(timeoutMillis, () -> acceptUnpaired);
+    }
+
+    /** acceptUnpaired: 今の設定 (テストで途中から変える) */
+    private PairedWebSocketHandler handler(long timeoutMillis, BooleanSupplier acceptUnpaired) {
         return new PairedWebSocketHandler(WebSocketStatus.API, "API", TestClient.PATH,
                 (session, message) -> {
                     this.delivered.add(message.getPayload());
                     session.sendMessage(new TextMessage("ok"));
                 },
-                () -> this.key, () -> acceptUnpaired, this.scheduler, timeoutMillis,
+                () -> this.key, acceptUnpaired, this.scheduler, timeoutMillis,
                 () -> System.nanoTime() + this.clockOffset.get());
+    }
+
+    @Test
+    void sessionOpenedWhileOnCannotBecomeLegacyAfterTurnedOff() throws Exception {
+        // ON のあいだに開いた接続。closeUnpaired より前 (または、closeUnpaired が見落とした) のあいだに、設定が OFF になった
+        AtomicBoolean setting = new AtomicBoolean(true);
+        PairedWebSocketHandler handler = handler(10_000, setting::get);
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        setting.set(false); // closeUnpaired は呼ばない (呼び損ねた場合)
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertEquals(CloseStatus.POLICY_VIOLATION, session.closeStatus, "OFF になったあとは、従来の送り手として受け付けない");
+        assertTrue(this.delivered.isEmpty());
+        // ON に戻せば、また受け付ける
+        setting.set(true);
+        FakeSession again = new FakeSession(handler);
+        handler.afterConnectionEstablished(again);
+        handler.handleTextMessage(again, new TextMessage(PAYLOAD));
+        assertEquals(List.of(PAYLOAD), this.delivered);
+        again.close(CloseStatus.NORMAL);
+    }
+
+    @Test
+    void turningOffAddsTimeoutToIdleSessionsOpenedWhileOn() throws Exception {
+        AtomicBoolean setting = new AtomicBoolean(true);
+        PairedWebSocketHandler handler = handler(200, setting::get);
+        FakeSession idle = new FakeSession(handler);
+        handler.afterConnectionEstablished(idle);
+        Thread.sleep(400);
+        assertTrue(idle.isOpen(), "ON のあいだは、黙っていても閉じない");
+        setting.set(false);
+        PairedWebSocketHandler.closeUnpaired();
+        assertTrue(idle.isOpen(), "OFF にしても、確認待ちはすぐには閉じない (今から時間切れを数える)");
+        Thread.sleep(500);
+        assertEquals(CloseStatus.POLICY_VIOLATION, idle.closeStatus, "OFF にしたあと、時間内に確認が済まなければ閉じる");
+        assertEquals(0, PairedWebSocketHandler.pendingSessions());
+    }
+
+    @Test
+    void turningOffStillLetsPendingPairedSenderFinish() throws Exception {
+        AtomicBoolean setting = new AtomicBoolean(true);
+        PairedWebSocketHandler handler = handler(10_000, setting::get);
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        setting.set(false);
+        PairedWebSocketHandler.closeUnpaired();
+        TestClient client = new TestClient(this.key);
+        handler.handleTextMessage(session, new TextMessage(client.hello()));
+        assertTrue(client.verifyServer(session.sent.get(0)));
+        handler.handleTextMessage(session, new TextMessage(client.auth()));
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertTrue(session.isOpen(), "キーで確認する送り手は、OFF にしても確認を済ませて送れる");
+        assertEquals(List.of(PAYLOAD), this.delivered);
+        session.close(CloseStatus.NORMAL);
     }
 
     @Test
@@ -150,9 +211,10 @@ class PairedWebSocketHandlerTest {
     }
 
     @Test
-    void closeUnpairedClosesLegacyAndIdleButKeepsPaired() throws Exception {
+    void closeUnpairedClosesLegacyAndTimesOutIdleButKeepsPaired() throws Exception {
         int before = WebSocketStatus.API.getCount();
-        PairedWebSocketHandler handler = handler(10_000, true);
+        AtomicBoolean setting = new AtomicBoolean(true);
+        PairedWebSocketHandler handler = handler(300, setting::get);
         FakeSession legacy = new FakeSession(handler);
         handler.afterConnectionEstablished(legacy);
         handler.handleTextMessage(legacy, new TextMessage(PAYLOAD));
@@ -162,12 +224,15 @@ class PairedWebSocketHandlerTest {
         PairedWebSocketHandler offHandler = handler(10_000, false);
         FakeSession pairedOff = authenticated(offHandler);
 
+        setting.set(false);
         PairedWebSocketHandler.closeUnpaired();
         assertEquals(CloseStatus.POLICY_VIOLATION, legacy.closeStatus, "従来の送り手は閉じる");
-        assertEquals(CloseStatus.POLICY_VIOLATION, idle.closeStatus, "まだ何も来ていない接続も閉じる (OFF のあとに従来の送り手として受け付けないため)");
         assertTrue(paired.isOpen() && pairedOff.isOpen(), "キーで確認した接続は、そのまま");
         handler.handleTextMessage(legacy, new TextMessage(PAYLOAD)); // 閉じる前に届いていた分
         assertEquals(List.of(PAYLOAD), this.delivered, "閉じたあとの従来の送り手のものは受け取らない");
+        Thread.sleep(600);
+        assertEquals(CloseStatus.POLICY_VIOLATION, idle.closeStatus, "まだ何も来ていない接続は、時間切れで閉じる");
+        assertTrue(paired.isOpen(), "確認の済んだ接続は、時間切れで閉じない");
         paired.close(CloseStatus.NORMAL);
         pairedOff.close(CloseStatus.NORMAL);
         assertEquals(before, WebSocketStatus.API.getCount());

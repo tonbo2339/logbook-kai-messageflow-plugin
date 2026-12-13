@@ -74,6 +74,8 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private static final String ATTR_TIMEOUT = PairedWebSocketHandler.class.getName() + ".timeout";
     private static final String ATTR_PHASE = PairedWebSocketHandler.class.getName() + ".phase";
     private static final String ATTR_LABEL = PairedWebSocketHandler.class.getName() + ".label";
+    /** この接続を受け持つハンドラー (closeUnpaired が、そのハンドラーの時間切れを付けるため) */
+    private static final String ATTR_HANDLER = PairedWebSocketHandler.class.getName() + ".handler";
 
     /** 確認が済んだあとのメッセージを渡す先 */
     @FunctionalInterface
@@ -97,7 +99,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      * @param path 受け口のパス (/api・/image・/imageJson)。証明に入れる
      * @param payloadHandler 確認が済んだあとのメッセージを渡す先
      * @param keySupplier 今のキー (32 バイト)
-     * @param acceptUnpaired ペアリングに対応していない送り手からも受け付けるか (接続したときに読む)
+     * @param acceptUnpaired ペアリングに対応していない送り手からも受け付けるか (接続したときと、従来の送り手として受け付けるときに読む)
      * @param scheduler 時間切れの見張りに使う (daemon のスレッドのもの)
      * @param authTimeoutMillis 確認が済むまでの上限 (受け付けないときは接続から、受け付けるときは hello から)
      */
@@ -136,27 +138,36 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
-     * ペアリングに対応していない送り手を受け付ける設定で開いた接続のうち、キーで確認していないものを閉じる
-     * (acceptUnpairedSenders を OFF にしたとき)。キーで確認した接続は、そのまま。
+     * acceptUnpairedSenders を OFF にしたとき (設定を OFF にしてから呼ぶ): 従来の送り手として受け付けた接続を閉じ、
+     * 時間切れの付いていない確認待ち (ON のあいだに開いた接続) に、今から authTimeoutMillis の時間切れを付ける。
+     * キーで確認した接続は、そのまま。確認待ちが、このあと hello でないメッセージを送っても、そのときの設定 (OFF) を読んで断る。
      */
     public static void closeUnpaired() {
         for (WebSocketSession session : OPEN_SESSIONS) {
             PairingHandshake handshake = handshakeOf(session);
-            if (handshake != null && handshake.revokeUnpaired()) {
+            if (handshake == null) {
+                continue;
+            }
+            if (handshake.revokeUnpaired()) {
                 closeQuietly(session);
+            } else if (handshake.isPending() && session.getAttributes().get(ATTR_HANDLER) instanceof PairedWebSocketHandler owner) {
+                owner.scheduleTimeoutIfAbsent(session, handshake);
             }
         }
     }
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-        boolean legacyAllowed = this.acceptUnpaired.getAsBoolean();
-        PairingHandshake handshake = new PairingHandshake(this.keySupplier, localPort(session), this.path, legacyAllowed);
+        // 設定は、従来の送り手として受け付けるときに、もう一度読む (PairingHandshake)。ここでは時間切れを付けるかだけに使う
+        PairingHandshake handshake = new PairingHandshake(this.keySupplier, localPort(session), this.path, this.acceptUnpaired);
         AtomicInteger phase = new AtomicInteger(PHASE_PENDING);
         session.getAttributes().put(ATTR_HANDSHAKE, handshake);
         session.getAttributes().put(ATTR_PHASE, phase);
         session.getAttributes().put(ATTR_LABEL, this.label);
+        session.getAttributes().put(ATTR_HANDLER, this);
+        // 設定を読む前に OPEN_SESSIONS へ入れる (このあいだに OFF にされても、closeUnpaired がこの接続に時間切れを付けられるように)
         OPEN_SESSIONS.add(session);
+        boolean legacyAllowed = this.acceptUnpaired.getAsBoolean();
         WebSocketSession oldest = null;
         boolean refuse = false;
         long now = this.clock.getAsLong();
@@ -191,20 +202,25 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         // 確認が済むまでは DEBUG だけ (確認しない接続を繰り返されても、ログを増やさない)
         logger.debug("Connection established: " + session.getId());
         if (!legacyAllowed) {
-            scheduleTimeout(session, handshake);
+            scheduleTimeoutIfAbsent(session, handshake);
         }
         // 受け付けるときは、ペアリングに対応していない送り手が最初のメッセージまで黙っていてよいように、ここでは時間切れを付けない
-        // (hello を受け取ったときに付ける。黙ったままの接続は、確認待ちの上限と追い出しで抑える)
+        // (hello を受け取ったとき・設定を OFF にしたときに付ける。黙ったままの接続は、確認待ちの上限と追い出しで抑える)
     }
 
-    /** 今から authTimeoutMillis のうちに確認が済まなければ、閉じる */
-    private void scheduleTimeout(WebSocketSession session, PairingHandshake handshake) {
-        ScheduledFuture<?> timeout = this.scheduler.schedule(() -> {
-            if (handshake.expire()) {
-                reject(session, "時間内に確認が済みませんでした");
+    /** まだ時間切れが付いていなければ、今から authTimeoutMillis のうちに確認が済まなければ閉じる、を付ける */
+    private void scheduleTimeoutIfAbsent(WebSocketSession session, PairingHandshake handshake) {
+        synchronized (handshake) { // 接続・hello・closeUnpaired から同時に呼ばれても、1 つだけ付ける
+            if (session.getAttributes().containsKey(ATTR_TIMEOUT)) {
+                return;
             }
-        }, this.authTimeoutMillis, TimeUnit.MILLISECONDS);
-        session.getAttributes().put(ATTR_TIMEOUT, timeout);
+            ScheduledFuture<?> timeout = this.scheduler.schedule(() -> {
+                if (handshake.expire()) {
+                    reject(session, "時間内に確認が済みませんでした");
+                }
+            }, this.authTimeoutMillis, TimeUnit.MILLISECONDS);
+            session.getAttributes().put(ATTR_TIMEOUT, timeout);
+        }
     }
 
     @Override
@@ -222,10 +238,8 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         PairingHandshake.Step step = handshake.accept(message.getPayload());
         switch (step.kind) {
         case REPLY:
-            if (!session.getAttributes().containsKey(ATTR_TIMEOUT)) {
-                // 接続からの時間切れが無い (ペアリングに対応していない送り手も受け付ける) とき: hello から数える
-                scheduleTimeout(session, handshake);
-            }
+            // 接続からの時間切れが無い (ペアリングに対応していない送り手も受け付ける) とき: hello から数える
+            scheduleTimeoutIfAbsent(session, handshake);
             session.sendMessage(new TextMessage(step.reply));
             break;
         case AUTHENTICATED:

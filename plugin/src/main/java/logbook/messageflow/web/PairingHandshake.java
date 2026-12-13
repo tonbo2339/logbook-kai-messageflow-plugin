@@ -1,6 +1,7 @@
 package logbook.messageflow.web;
 
 import java.io.StringReader;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 import jakarta.json.Json;
@@ -87,8 +88,11 @@ final class PairingHandshake {
     private final Supplier<byte[]> keySupplier;
     private final int port;
     private final String path;
-    /** ペアリングに対応していない送り手からも受け付けるか (接続したときの設定) */
-    private final boolean acceptUnpaired;
+    /**
+     * ペアリングに対応していない送り手からも受け付けるか (今の設定)。従来の送り手として受け付ける、その時点で読む
+     * (接続したあとに設定を OFF にしても、そのあとで従来の送り手として受け付けないため。差分レビュー 2026-12-13)
+     */
+    private final BooleanSupplier acceptUnpaired;
     private State state = State.AWAIT_HELLO;
     /** hello を受け取ったときのキー (途中でキーを作り直しても、この接続はこのキーで確認する) */
     private byte[] key;
@@ -101,14 +105,19 @@ final class PairingHandshake {
      * @param path この接続の受け口 (/api・/image・/imageJson)
      */
     PairingHandshake(Supplier<byte[]> keySupplier, int port, String path) {
-        this(keySupplier, port, path, false);
+        this(keySupplier, port, path, () -> false);
+    }
+
+    /** acceptUnpaired を固定するとき (テスト用) */
+    PairingHandshake(Supplier<byte[]> keySupplier, int port, String path, boolean acceptUnpaired) {
+        this(keySupplier, port, path, () -> acceptUnpaired);
     }
 
     /**
-     * @param acceptUnpaired true なら、最初のメッセージが hello でない接続を、ペアリングに対応していない送り手として受け付ける。
+     * @param acceptUnpaired 今の設定。true なら、最初のメッセージが hello でない接続を、ペアリングに対応していない送り手として受け付ける。
      *            hello で始めた接続は、true でも最後まで確認する (失敗したら閉じる。従来の送り手の扱いには戻さない)
      */
-    PairingHandshake(Supplier<byte[]> keySupplier, int port, String path, boolean acceptUnpaired) {
+    PairingHandshake(Supplier<byte[]> keySupplier, int port, String path, BooleanSupplier acceptUnpaired) {
         this.keySupplier = keySupplier;
         this.port = port;
         this.path = path;
@@ -156,12 +165,12 @@ final class PairingHandshake {
     }
 
     /**
-     * ペアリングに対応していない送り手を受け付ける設定で開いた接続のうち、キーで確認していないもの
-     * (受け付けた従来の送り手・まだ何も来ていない接続・確認の途中) を使えなくする (設定を OFF にしたとき)。
-     * 使えなくしたら true。キーで確認が済んだ接続・受け付けない設定で開いた接続は、そのまま (false)。
+     * 従来の送り手として受け付けた接続を使えなくする (設定を OFF にしたとき)。使えなくしたら true。
+     * まだ何も来ていない接続・確認の途中は、そのまま (false。呼ぶ側が時間切れを付ける。最初のメッセージが hello でなければ、
+     * そのときの設定を読んで断る)。
      */
     synchronized boolean revokeUnpaired() {
-        if (!this.acceptUnpaired || this.state == State.AUTHENTICATED || this.state == State.FAILED) {
+        if (this.state != State.LEGACY) {
             return false;
         }
         this.state = State.FAILED;
@@ -169,12 +178,18 @@ final class PairingHandshake {
         return true;
     }
 
+    /** まだ確認が済んでいない (何も来ていない・確認の途中) か */
+    synchronized boolean isPending() {
+        return this.state == State.AWAIT_HELLO || this.state == State.AWAIT_AUTH;
+    }
+
     /** 確認が済む前のメッセージを 1 つ処理する。確認が済んだあとに呼んではいけない (payload は、ここを通さない)。 */
     synchronized Step accept(String text) {
         switch (this.state) {
         case AWAIT_HELLO:
-            if (this.acceptUnpaired && !startsHello(text)) {
+            if (!startsHello(text) && this.acceptUnpaired.getAsBoolean()) {
                 // ペアリングに対応していない送り手 (元の DevTools 拡張など)。このメッセージから payload として受け取る
+                // (設定は今の値を読む。OFF なら onHello が「最初のメッセージが hello ではありません」で断る)
                 this.state = State.LEGACY;
                 return LEGACY;
             }

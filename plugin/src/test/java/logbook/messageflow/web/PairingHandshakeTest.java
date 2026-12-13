@@ -136,21 +136,35 @@ class PairingHandshakeTest {
     }
 
     @Test
-    void revokeUnpairedOnlyAffectsSessionsOpenedWithTheOption() {
+    void revokeUnpairedOnlyAffectsLegacySessions() {
         PairingHandshake legacy = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
         legacy.accept("{\"uri\":\"/kcsapi/x\"}");
         assertTrue(legacy.revokeUnpaired());
         assertFalse(legacy.isAuthenticated());
         PairingHandshake idle = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
-        assertTrue(idle.revokeUnpaired(), "まだ何も来ていない接続も");
+        assertFalse(idle.revokeUnpaired(), "まだ何も来ていない接続は、そのまま (呼ぶ側が時間切れを付ける)");
+        assertTrue(idle.isPending());
         PairingHandshake paired = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
         TestClient client = new TestClient(this.key);
         client.verifyServer(paired.accept(client.hello()).reply);
         paired.accept(client.auth());
         assertFalse(paired.revokeUnpaired(), "キーで確認した接続は、そのまま");
-        assertTrue(paired.isAuthenticated());
-        PairingHandshake strict = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, false);
-        assertFalse(strict.revokeUnpaired(), "受け付けない設定で開いた接続は、そのまま (時間切れで閉じる)");
+        assertTrue(paired.isAuthenticated() && !paired.isPending());
+    }
+
+    @Test
+    void settingIsReadWhenTheFirstMessageArrives() {
+        // 接続したときは ON、最初のメッセージの前に OFF になった
+        java.util.concurrent.atomic.AtomicBoolean setting = new java.util.concurrent.atomic.AtomicBoolean(true);
+        PairingHandshake hs = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, setting::get);
+        setting.set(false);
+        assertEquals(Step.Kind.REJECT, hs.accept("{\"uri\":\"/kcsapi/x\"}").kind, "OFF になったあとは、従来の送り手として受け付けない");
+        assertFalse(hs.isAuthenticated());
+        // 接続したときは OFF、最初のメッセージの前に ON になった
+        setting.set(false);
+        PairingHandshake later = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, setting::get);
+        setting.set(true);
+        assertEquals(Step.Kind.LEGACY, later.accept("{\"uri\":\"/kcsapi/x\"}").kind);
     }
 
     @Test
