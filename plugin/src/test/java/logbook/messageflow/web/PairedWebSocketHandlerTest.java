@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -46,13 +47,16 @@ class PairedWebSocketHandlerTest {
         this.scheduler.shutdownNow();
     }
 
+    /** 時計のずれ (ナノ秒)。確認待ちの古さのテストで進める */
+    private final AtomicLong clockOffset = new AtomicLong();
+
     private PairedWebSocketHandler handler(long timeoutMillis) {
         return new PairedWebSocketHandler(WebSocketStatus.API, "API", TestClient.PATH,
                 (session, message) -> {
                     this.delivered.add(message.getPayload());
                     session.sendMessage(new TextMessage("ok"));
                 },
-                () -> this.key, this.scheduler, timeoutMillis);
+                () -> this.key, this.scheduler, timeoutMillis, () -> System.nanoTime() + this.clockOffset.get());
     }
 
     @Test
@@ -188,19 +192,53 @@ class PairedWebSocketHandlerTest {
         assertEquals(before, WebSocketStatus.API.getCount(), "閉じたあとに確認が済んでも、接続数を増やさない");
     }
 
-    @Test
-    void tooManyPendingSessionsEvictTheOldest() throws Exception {
-        int baseline = PairedWebSocketHandler.pendingSessions();
-        PairedWebSocketHandler handler = handler(10_000);
+    /** 確認待ちを上限まで埋める (ほかのテストは、確認待ちを残さない) */
+    private List<FakeSession> fillPending(PairedWebSocketHandler handler) throws Exception {
+        assertEquals(0, PairedWebSocketHandler.pendingSessions(), "前のテストの確認待ちが残っていない");
         List<FakeSession> waiting = new ArrayList<>();
-        for (int i = baseline; i < PairedWebSocketHandler.MAX_PENDING_SESSIONS; i++) {
+        for (int i = 0; i < PairedWebSocketHandler.MAX_PENDING_SESSIONS; i++) {
             FakeSession s = new FakeSession(handler);
             handler.afterConnectionEstablished(s);
             waiting.add(s);
         }
         assertTrue(waiting.stream().allMatch(FakeSession::isOpen));
         assertEquals(PairedWebSocketHandler.MAX_PENDING_SESSIONS, PairedWebSocketHandler.pendingSessions());
-        // 確認待ちで埋まっていても、新しい送り手は入れて、確認を済ませられる (いちばん古い確認待ちを閉じる)
+        return waiting;
+    }
+
+    @Test
+    void tooManyYoungPendingSessionsRefuseTheNewOne() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000);
+        List<FakeSession> waiting = fillPending(handler);
+        // どれもできたばかり (1 秒より新しい): 新しい接続のほうを断り、確認の途中の接続は追い出さない
+        this.clockOffset.addAndGet(PairedWebSocketHandler.MIN_EVICT_AGE_NANOS / 2);
+        FakeSession extra = new FakeSession(handler);
+        handler.afterConnectionEstablished(extra);
+        assertEquals(CloseStatus.POLICY_VIOLATION, extra.closeStatus, "新しい接続を断る");
+        assertTrue(waiting.stream().allMatch(FakeSession::isOpen), "確認待ちは、どれも追い出さない");
+        assertEquals(PairedWebSocketHandler.MAX_PENDING_SESSIONS, PairedWebSocketHandler.pendingSessions());
+        handler.handleTextMessage(extra, new TextMessage(PAYLOAD));
+        // 確認の途中だった送り手 (いちばん古い接続) は、そのまま確認を済ませて送れる
+        FakeSession sender = waiting.get(0);
+        TestClient client = new TestClient(this.key);
+        handler.handleTextMessage(sender, new TextMessage(client.hello()));
+        assertTrue(client.verifyServer(sender.sent.get(0)));
+        handler.handleTextMessage(sender, new TextMessage(client.auth()));
+        handler.handleTextMessage(sender, new TextMessage(PAYLOAD));
+        assertTrue(sender.isOpen());
+        assertEquals(List.of(PAYLOAD), this.delivered, "断った接続のものは受け取らず、確認の済んだ送り手のものだけ受け取る");
+        for (FakeSession s : waiting) {
+            s.close(CloseStatus.NORMAL);
+        }
+        assertEquals(0, PairedWebSocketHandler.pendingSessions(), "閉じたら、確認待ちの数が戻る");
+    }
+
+    @Test
+    void tooManyPendingSessionsEvictTheOldest() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000);
+        List<FakeSession> waiting = fillPending(handler);
+        // 1 秒たった: 確認待ちで埋まっていても、新しい送り手は入れて、確認を済ませられる (いちばん古い確認待ちを閉じる)
+        this.clockOffset.addAndGet(PairedWebSocketHandler.MIN_EVICT_AGE_NANOS);
         FakeSession sender = authenticated(handler);
         assertTrue(sender.isOpen(), "新しい接続は受け付ける");
         assertEquals(CloseStatus.POLICY_VIOLATION, waiting.get(0).closeStatus, "いちばん古い確認待ちを閉じる");
@@ -210,7 +248,7 @@ class PairedWebSocketHandlerTest {
         for (FakeSession s : waiting) {
             s.close(CloseStatus.NORMAL);
         }
-        assertEquals(baseline, PairedWebSocketHandler.pendingSessions(), "閉じたら、確認待ちの数が戻る");
+        assertEquals(0, PairedWebSocketHandler.pendingSessions(), "閉じたら、確認待ちの数が戻る");
         sender.close(CloseStatus.NORMAL);
     }
 

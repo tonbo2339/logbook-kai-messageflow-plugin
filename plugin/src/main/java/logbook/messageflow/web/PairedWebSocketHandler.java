@@ -2,14 +2,15 @@ package logbook.messageflow.web;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 import org.apache.logging.log4j.LogManager;
@@ -26,8 +27,9 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  * <ul>
  * <li>確認が済む前に、ほかのメッセージが来た・hello の形が違う・証明が合わない → 接続を閉じる (POLICY_VIOLATION)。何もキューに入れない</li>
  * <li>接続から authTimeoutMillis (3 秒) のうちに確認が済まなければ、閉じる</li>
- * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちを閉じる (新しい接続は受け付ける。
- * キーの無いプログラムが確認待ちで埋めても、すぐに確認を済ませる送り手は入れるように)</li>
+ * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちが 1 秒より古ければ、それを閉じて新しい接続を受け付ける
+ * (キーの無いプログラムが確認待ちで埋めても、送り手は入れるように)。どれも 1 秒より新しければ、新しい接続のほうを断る
+ * (確認待ちを素早く回し続けても、確認の途中の送り手を追い出せないように)</li>
  * <li>証明は、接続を受けたポートと受け口 (path) に結びつける ({@link PairingHandshake})</li>
  * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続だけを数える</li>
  * </ul>
@@ -49,8 +51,14 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      * Origin の無いローカルのプログラムが、確認しないまま接続を大量に開いて、メモリーやログを使わせないため。
      */
     static final int MAX_PENDING_SESSIONS = 32;
-    /** 確認待ちの接続 (古い順)。PENDING_SESSIONS で同期する */
-    private static final Set<WebSocketSession> PENDING_SESSIONS = new LinkedHashSet<>();
+    /**
+     * 上限に達したとき、追い出してよい確認待ちの古さ。これより新しいものしかなければ、新しい接続のほうを断る。
+     * 本物の送り手は数ミリ秒で確認を済ませるので、最初の 1 秒は守る (確認しない接続を素早く開き続けても、
+     * 確認の途中の送り手を追い出せないように。差分レビュー 2026-12-13)。
+     */
+    static final long MIN_EVICT_AGE_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /** 確認待ちの接続と、できた時刻 (System.nanoTime。古い順)。PENDING_SESSIONS で同期する */
+    private static final Map<WebSocketSession, Long> PENDING_SESSIONS = new LinkedHashMap<>();
 
     /** 接続の数え方: 確認待ち (PENDING_SESSIONS に入れる) → 確認済み (WebSocketStatus に数える) → 閉じた */
     private static final int PHASE_PENDING = 0;
@@ -75,6 +83,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private final Supplier<byte[]> keySupplier;
     private final ScheduledExecutorService scheduler;
     private final long authTimeoutMillis;
+    private final LongSupplier clock;
 
     /**
      * @param status 接続数を数える先
@@ -87,6 +96,12 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      */
     public PairedWebSocketHandler(WebSocketStatus status, String label, String path, PayloadHandler payloadHandler,
             Supplier<byte[]> keySupplier, ScheduledExecutorService scheduler, long authTimeoutMillis) {
+        this(status, label, path, payloadHandler, keySupplier, scheduler, authTimeoutMillis, System::nanoTime);
+    }
+
+    /** clock: 確認待ちの古さを測る時計 (System.nanoTime と同じ単位。テストでずらす) */
+    PairedWebSocketHandler(WebSocketStatus status, String label, String path, PayloadHandler payloadHandler,
+            Supplier<byte[]> keySupplier, ScheduledExecutorService scheduler, long authTimeoutMillis, LongSupplier clock) {
         this.status = status;
         this.label = label;
         this.path = path;
@@ -94,6 +109,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         this.keySupplier = keySupplier;
         this.scheduler = scheduler;
         this.authTimeoutMillis = authTimeoutMillis;
+        this.clock = clock;
     }
 
     /**
@@ -118,16 +134,31 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         session.getAttributes().put(ATTR_LABEL, this.label);
         OPEN_SESSIONS.add(session);
         WebSocketSession oldest = null;
+        boolean refuse = false;
+        long now = this.clock.getAsLong();
         synchronized (PENDING_SESSIONS) {
             if (PENDING_SESSIONS.size() >= MAX_PENDING_SESSIONS) {
-                Iterator<WebSocketSession> it = PENDING_SESSIONS.iterator();
-                oldest = it.next();
-                it.remove();
+                Map.Entry<WebSocketSession, Long> first = PENDING_SESSIONS.entrySet().iterator().next();
+                if (now - first.getValue() >= MIN_EVICT_AGE_NANOS) {
+                    oldest = first.getKey();
+                    PENDING_SESSIONS.remove(oldest);
+                } else {
+                    // どれもできたばかり: 確認の途中の送り手を追い出さないように、新しい接続のほうを断る
+                    refuse = true;
+                }
             }
-            PENDING_SESSIONS.add(session);
+            if (!refuse) {
+                PENDING_SESSIONS.put(session, now);
+            }
+        }
+        if (refuse) {
+            phase.set(PHASE_CLOSED);
+            handshake.expire();
+            reject(session, "確認待ちの接続が多すぎます");
+            return;
         }
         if (oldest != null) {
-            // 上限を超えたら、いちばん古い確認待ちを閉じる (確認が済みかけていたら、そのまま)
+            // 上限を超えたら、1 秒より古い、いちばん古い確認待ちを閉じる (確認が済みかけていたら、そのまま)
             PairingHandshake old = handshakeOf(oldest);
             if (old == null || old.expire()) {
                 reject(oldest, "確認待ちの接続が多すぎるため、古いものを閉じました");
