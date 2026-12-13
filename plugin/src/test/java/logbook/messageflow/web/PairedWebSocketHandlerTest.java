@@ -223,6 +223,32 @@ class PairedWebSocketHandlerTest {
     }
 
     @Test
+    void refusedLegacySessionDeliversNothingEvenIfCloseFails() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, true);
+        int before = PairedWebSocketHandler.legacySessions();
+        List<FakeSession> admitted = new java.util.ArrayList<>();
+        for (int i = before; i < PairedWebSocketHandler.MAX_LEGACY_SESSIONS; i++) {
+            FakeSession s = new FakeSession(handler);
+            handler.afterConnectionEstablished(s);
+            handler.handleTextMessage(s, new TextMessage(PAYLOAD));
+            admitted.add(s);
+        }
+        this.delivered.clear();
+        FakeSession over = new FakeSession(handler);
+        over.failClose = true;
+        handler.afterConnectionEstablished(over);
+        handler.handleTextMessage(over, new TextMessage(PAYLOAD));
+        handler.handleTextMessage(over, new TextMessage(PAYLOAD));
+        assertTrue(this.delivered.isEmpty(), "断った接続は、閉じるのに失敗しても受け取らない");
+        over.failClose = false;
+        over.close(CloseStatus.NORMAL);
+        for (FakeSession s : admitted) {
+            s.close(CloseStatus.NORMAL);
+        }
+        assertEquals(before, PairedWebSocketHandler.legacySessions());
+    }
+
+    @Test
     void legacyCountIsNotLeakedWhenTheSessionClosedConcurrently() throws Exception {
         int before = PairedWebSocketHandler.legacySessions();
         PairedWebSocketHandler handler = handler(10_000, true);
