@@ -22,6 +22,8 @@ import logbook.messageflow.util.PairingCrypto;
  * 別のポートで待ち受けたプロセスが hello・auth を本物のプラグインへ中継しても、証明が合わない。
  *
  * 確認が済むまでは、ほかのメッセージを 1 つでも受け取ったら失敗にする (受け取ったものは、キューに入れない)。
+ * ただし acceptUnpaired (設定の acceptUnpairedSenders) のときは、最初のメッセージが hello でない接続を、
+ * ペアリングに対応していない送り手 (LEGACY) として受け付ける。hello で始めた接続は、最後まで確認する。
  * 複数のスレッド (受信と、時間切れの見張り) から呼ばれるので、すべて synchronized。
  */
 final class PairingHandshake {
@@ -36,6 +38,8 @@ final class PairingHandshake {
         AWAIT_AUTH,
         /** 確認が済んだ */
         AUTHENTICATED,
+        /** ペアリングに対応していない送り手 (acceptUnpaired のときだけ。最初のメッセージが hello でなかった) */
+        LEGACY,
         /** 失敗した (接続を閉じる) */
         FAILED
     }
@@ -47,6 +51,8 @@ final class PairingHandshake {
             REPLY,
             /** 確認が済んだ */
             AUTHENTICATED,
+            /** ペアリングに対応していない送り手と分かった。このメッセージは payload として渡す */
+            LEGACY,
             /** 失敗した (今回で失敗になった)。接続を閉じて、ログに 1 行書く */
             REJECT,
             /** すでに失敗している。何もしない (閉じるだけ) */
@@ -75,11 +81,14 @@ final class PairingHandshake {
     }
 
     private static final Step AUTHENTICATED = new Step(Step.Kind.AUTHENTICATED, null, null);
+    private static final Step LEGACY = new Step(Step.Kind.LEGACY, null, null);
     private static final Step IGNORE = new Step(Step.Kind.IGNORE, null, null);
 
     private final Supplier<byte[]> keySupplier;
     private final int port;
     private final String path;
+    /** ペアリングに対応していない送り手からも受け付けるか (接続したときの設定) */
+    private final boolean acceptUnpaired;
     private State state = State.AWAIT_HELLO;
     /** hello を受け取ったときのキー (途中でキーを作り直しても、この接続はこのキーで確認する) */
     private byte[] key;
@@ -92,17 +101,37 @@ final class PairingHandshake {
      * @param path この接続の受け口 (/api・/image・/imageJson)
      */
     PairingHandshake(Supplier<byte[]> keySupplier, int port, String path) {
+        this(keySupplier, port, path, false);
+    }
+
+    /**
+     * @param acceptUnpaired true なら、最初のメッセージが hello でない接続を、ペアリングに対応していない送り手として受け付ける。
+     *            hello で始めた接続は、true でも最後まで確認する (失敗したら閉じる。従来の送り手の扱いには戻さない)
+     */
+    PairingHandshake(Supplier<byte[]> keySupplier, int port, String path, boolean acceptUnpaired) {
         this.keySupplier = keySupplier;
         this.port = port;
         this.path = path;
+        this.acceptUnpaired = acceptUnpaired;
     }
 
     synchronized State state() {
         return this.state;
     }
 
+    /** payload を受け取ってよいか (確認が済んだ、またはペアリングに対応していない送り手として受け付けた) */
     synchronized boolean isAuthenticated() {
-        return this.state == State.AUTHENTICATED;
+        return this.state == State.AUTHENTICATED || this.state == State.LEGACY;
+    }
+
+    /** ペアリングに対応していない送り手として受け付けた接続か */
+    synchronized boolean isLegacy() {
+        return this.state == State.LEGACY;
+    }
+
+    /** hello を受け取って、auth を待っているか */
+    synchronized boolean isAwaitingAuth() {
+        return this.state == State.AWAIT_AUTH;
     }
 
     /**
@@ -110,7 +139,7 @@ final class PairingHandshake {
      * 確認が済んでいる・すでに失敗しているなら false。
      */
     synchronized boolean expire() {
-        if (this.state == State.AUTHENTICATED || this.state == State.FAILED) {
+        if (this.state == State.AUTHENTICATED || this.state == State.LEGACY || this.state == State.FAILED) {
             return false;
         }
         this.state = State.FAILED;
@@ -126,10 +155,29 @@ final class PairingHandshake {
         this.key = null;
     }
 
+    /**
+     * ペアリングに対応していない送り手を受け付ける設定で開いた接続のうち、キーで確認していないもの
+     * (受け付けた従来の送り手・まだ何も来ていない接続・確認の途中) を使えなくする (設定を OFF にしたとき)。
+     * 使えなくしたら true。キーで確認が済んだ接続・受け付けない設定で開いた接続は、そのまま (false)。
+     */
+    synchronized boolean revokeUnpaired() {
+        if (!this.acceptUnpaired || this.state == State.AUTHENTICATED || this.state == State.FAILED) {
+            return false;
+        }
+        this.state = State.FAILED;
+        this.key = null;
+        return true;
+    }
+
     /** 確認が済む前のメッセージを 1 つ処理する。確認が済んだあとに呼んではいけない (payload は、ここを通さない)。 */
     synchronized Step accept(String text) {
         switch (this.state) {
         case AWAIT_HELLO:
+            if (this.acceptUnpaired && !startsHello(text)) {
+                // ペアリングに対応していない送り手 (元の DevTools 拡張など)。このメッセージから payload として受け取る
+                this.state = State.LEGACY;
+                return LEGACY;
+            }
             return fail(onHello(text));
         case AWAIT_AUTH:
             return fail(onAuth(text));
@@ -147,6 +195,15 @@ final class PairingHandshake {
             this.key = null;
         }
         return step;
+    }
+
+    /**
+     * hello を始めようとしているメッセージか ({"type":"mf-hello", ...} の形。中身の形が正しいかは onHello で見る)。
+     * これが true なら、形が違っても従来の送り手の扱いにはしない (確認に失敗したものを、payload として受け取らないため)。
+     */
+    private static boolean startsHello(String text) {
+        JsonObject json = parse(text);
+        return json != null && "mf-hello".equals(stringOf(json, "type"));
     }
 
     private Step onHello(String text) {

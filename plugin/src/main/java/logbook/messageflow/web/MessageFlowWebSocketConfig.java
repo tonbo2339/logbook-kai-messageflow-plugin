@@ -70,7 +70,8 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
         taskScheduler.initialize();
         sharedTaskScheduler = taskScheduler;
 
-        // どの受け口も、まずペアリングの確認をして、済んだ接続のメッセージだけをキューに入れる (PairedWebSocketHandler)
+        // どの受け口も、まずペアリングの確認をして、済んだ接続のメッセージだけをキューに入れる (PairedWebSocketHandler)。
+        // 設定の acceptUnpairedSenders (既定は ON) なら、ペアリングに対応していない送り手 (最初のメッセージが hello でない) も受け付ける
         java.util.function.Supplier<byte[]> key = () -> MessageFlowConfig.getInstance().getPairingKeyBytes();
         java.util.concurrent.ScheduledExecutorService timer = taskScheduler.getScheduledExecutor();
         registerChannel(registry, WebSocketStatus.API, "API", "/api", () -> QueueHolder.getInstance().getAPIQueue(),
@@ -87,11 +88,12 @@ public class MessageFlowWebSocketConfig implements WebSocketConfigurer {
             java.util.concurrent.ScheduledExecutorService timer, DefaultHandshakeHandler handshakeHandler,
             org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler taskScheduler) {
         PairedWebSocketHandler handler = new PairedWebSocketHandler(status, label, path,
-                (session, message) -> handleAndOffer(session, message, queue.get(), label), key, timer, AUTH_TIMEOUT_MILLIS);
+                (session, message) -> handleAndOffer(session, message, queue.get(), label), key,
+                () -> MessageFlowConfig.getInstance().isAcceptUnpairedSenders(), timer, AUTH_TIMEOUT_MILLIS);
         register(registry, handler, path, handshakeHandler, taskScheduler);
     }
 
-    /** 接続してから、ペアリングの確認が済むまでの上限 */
+    /** ペアリングの確認が済むまでの上限 (接続から。ペアリングに対応していない送り手も受け付けるときは、hello から) */
     static final long AUTH_TIMEOUT_MILLIS = 3_000;
 
     /**

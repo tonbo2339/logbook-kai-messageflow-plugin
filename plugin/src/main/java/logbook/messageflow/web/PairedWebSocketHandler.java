@@ -10,6 +10,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
@@ -27,11 +28,15 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
  * <ul>
  * <li>確認が済む前に、ほかのメッセージが来た・hello の形が違う・証明が合わない → 接続を閉じる (POLICY_VIOLATION)。何もキューに入れない</li>
  * <li>接続から authTimeoutMillis (3 秒) のうちに確認が済まなければ、閉じる</li>
+ * <li>設定の acceptUnpairedSenders (既定は ON) のときは、最初のメッセージが hello でない接続を、ペアリングに対応していない送り手
+ * (元の DevTools 拡張など) として受け付ける。この送り手は、最初のメッセージまで長く黙っていることがあるので、接続からの時間切れは無し
+ * (hello を受け取ってから authTimeoutMillis のうちに確認が済まなければ閉じる)。hello で始めた接続は、最後まで確認する</li>
  * <li>確認待ちの接続は MAX_PENDING_SESSIONS 本まで。超えたら、いちばん古い確認待ちが 1 秒より古ければ、それを閉じて新しい接続を受け付ける
  * (キーの無いプログラムが確認待ちで埋めても、送り手は入れるように)。どれも 1 秒より新しければ、新しい接続のほうを断る
  * (確認待ちを素早く回し続けても、確認の途中の送り手を追い出せないように)</li>
  * <li>証明は、接続を受けたポートと受け口 (path) に結びつける ({@link PairingHandshake})</li>
- * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続だけを数える</li>
+ * <li>接続数 ({@link WebSocketStatus}。タイトルバーの「接続中」と切断の通知に使う) は、確認が済んだ接続と、
+ * ペアリングに対応していない送り手として受け付けた接続 (最初のメッセージのあと) を数える</li>
  * </ul>
  * (セキュリティ監査 2026-12-13: Origin の無いローカルのプログラムが payload を送り込めた。送り手の側も、プラグインがキーを知っているかを確認する)
  */
@@ -81,6 +86,7 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
     private final String path;
     private final PayloadHandler payloadHandler;
     private final Supplier<byte[]> keySupplier;
+    private final BooleanSupplier acceptUnpaired;
     private final ScheduledExecutorService scheduler;
     private final long authTimeoutMillis;
     private final LongSupplier clock;
@@ -91,22 +97,26 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
      * @param path 受け口のパス (/api・/image・/imageJson)。証明に入れる
      * @param payloadHandler 確認が済んだあとのメッセージを渡す先
      * @param keySupplier 今のキー (32 バイト)
+     * @param acceptUnpaired ペアリングに対応していない送り手からも受け付けるか (接続したときに読む)
      * @param scheduler 時間切れの見張りに使う (daemon のスレッドのもの)
-     * @param authTimeoutMillis 接続してから確認が済むまでの上限
+     * @param authTimeoutMillis 確認が済むまでの上限 (受け付けないときは接続から、受け付けるときは hello から)
      */
     public PairedWebSocketHandler(WebSocketStatus status, String label, String path, PayloadHandler payloadHandler,
-            Supplier<byte[]> keySupplier, ScheduledExecutorService scheduler, long authTimeoutMillis) {
-        this(status, label, path, payloadHandler, keySupplier, scheduler, authTimeoutMillis, System::nanoTime);
+            Supplier<byte[]> keySupplier, BooleanSupplier acceptUnpaired, ScheduledExecutorService scheduler,
+            long authTimeoutMillis) {
+        this(status, label, path, payloadHandler, keySupplier, acceptUnpaired, scheduler, authTimeoutMillis, System::nanoTime);
     }
 
     /** clock: 確認待ちの古さを測る時計 (System.nanoTime と同じ単位。テストでずらす) */
     PairedWebSocketHandler(WebSocketStatus status, String label, String path, PayloadHandler payloadHandler,
-            Supplier<byte[]> keySupplier, ScheduledExecutorService scheduler, long authTimeoutMillis, LongSupplier clock) {
+            Supplier<byte[]> keySupplier, BooleanSupplier acceptUnpaired, ScheduledExecutorService scheduler,
+            long authTimeoutMillis, LongSupplier clock) {
         this.status = status;
         this.label = label;
         this.path = path;
         this.payloadHandler = payloadHandler;
         this.keySupplier = keySupplier;
+        this.acceptUnpaired = acceptUnpaired;
         this.scheduler = scheduler;
         this.authTimeoutMillis = authTimeoutMillis;
         this.clock = clock;
@@ -125,9 +135,23 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    /**
+     * ペアリングに対応していない送り手を受け付ける設定で開いた接続のうち、キーで確認していないものを閉じる
+     * (acceptUnpairedSenders を OFF にしたとき)。キーで確認した接続は、そのまま。
+     */
+    public static void closeUnpaired() {
+        for (WebSocketSession session : OPEN_SESSIONS) {
+            PairingHandshake handshake = handshakeOf(session);
+            if (handshake != null && handshake.revokeUnpaired()) {
+                closeQuietly(session);
+            }
+        }
+    }
+
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
-        PairingHandshake handshake = new PairingHandshake(this.keySupplier, localPort(session), this.path);
+        boolean legacyAllowed = this.acceptUnpaired.getAsBoolean();
+        PairingHandshake handshake = new PairingHandshake(this.keySupplier, localPort(session), this.path, legacyAllowed);
         AtomicInteger phase = new AtomicInteger(PHASE_PENDING);
         session.getAttributes().put(ATTR_HANDSHAKE, handshake);
         session.getAttributes().put(ATTR_PHASE, phase);
@@ -166,6 +190,15 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         }
         // 確認が済むまでは DEBUG だけ (確認しない接続を繰り返されても、ログを増やさない)
         logger.debug("Connection established: " + session.getId());
+        if (!legacyAllowed) {
+            scheduleTimeout(session, handshake);
+        }
+        // 受け付けるときは、ペアリングに対応していない送り手が最初のメッセージまで黙っていてよいように、ここでは時間切れを付けない
+        // (hello を受け取ったときに付ける。黙ったままの接続は、確認待ちの上限と追い出しで抑える)
+    }
+
+    /** 今から authTimeoutMillis のうちに確認が済まなければ、閉じる */
+    private void scheduleTimeout(WebSocketSession session, PairingHandshake handshake) {
         ScheduledFuture<?> timeout = this.scheduler.schedule(() -> {
             if (handshake.expire()) {
                 reject(session, "時間内に確認が済みませんでした");
@@ -189,17 +222,21 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         PairingHandshake.Step step = handshake.accept(message.getPayload());
         switch (step.kind) {
         case REPLY:
+            if (!session.getAttributes().containsKey(ATTR_TIMEOUT)) {
+                // 接続からの時間切れが無い (ペアリングに対応していない送り手も受け付ける) とき: hello から数える
+                scheduleTimeout(session, handshake);
+            }
             session.sendMessage(new TextMessage(step.reply));
             break;
         case AUTHENTICATED:
             cancelTimeout(session);
-            // 別のスレッドで先に閉じていたら (closeAll・時間切れ)、数えない
-            AtomicInteger phase = phaseOf(session);
-            if (phase != null && phase.compareAndSet(PHASE_PENDING, PHASE_COUNTED)) {
-                removePending(session);
-                this.status.increment();
-            }
+            countSession(session);
             logger.info(this.label + " の送り手を確認しました: " + session.getId());
+            break;
+        case LEGACY:
+            countSession(session);
+            logger.info(this.label + " の送り手を、ペアリングなしで受け付けました (ペアリングに対応していない送り手): " + session.getId());
+            this.payloadHandler.handle(session, message);
             break;
         case REJECT:
             reject(session, step.reason);
@@ -222,6 +259,15 @@ public final class PairedWebSocketHandler extends TextWebSocketHandler {
         } else if (before == PHASE_COUNTED) {
             this.status.decrement();
             logger.info("Connection closed: " + session.getId() + ", Status: " + closeStatus);
+        }
+    }
+
+    /** 確認待ちから外して、接続数に数える。別のスレッドで先に閉じていたら (closeAll・時間切れ)、数えない */
+    private void countSession(WebSocketSession session) {
+        AtomicInteger phase = phaseOf(session);
+        if (phase != null && phase.compareAndSet(PHASE_PENDING, PHASE_COUNTED)) {
+            removePending(session);
+            this.status.increment();
         }
     }
 

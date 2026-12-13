@@ -85,6 +85,14 @@ public final class MessageFlowSettingsDialog {
             keyNote.setText("キーをコピーしました。送り手の設定に貼り付けてください。");
         });
 
+        // ペアリングに対応していない送り手 (元の DevTools 拡張など) からも受け付けるか。既定は ON
+        CheckBox acceptUnpairedCheck = new CheckBox("ペアリングキーを使わない送り手からも受け取る (元の DevTools 拡張など)");
+        acceptUnpairedCheck.setSelected(config.isAcceptUnpairedSenders());
+        Label acceptUnpairedNote = new Label(
+                "すべての送り手にペアリングキーを入力したら、OFF にしてください。OFF にすると、キーで確認できた送り手からだけ受け取ります。");
+        acceptUnpairedNote.setWrapText(true);
+        acceptUnpairedNote.setStyle("-fx-font-size: 11px;");
+
         CheckBox directDispatchCheck = new CheckBox("通信内容を航海日誌改へ直接渡す (推奨)");
         directDispatchCheck.setSelected(config.isDirectDispatch());
         Label directDispatchNote = new Label(
@@ -138,16 +146,18 @@ public final class MessageFlowSettingsDialog {
         HBox.setHgrow(spacer, Priority.ALWAYS);
         buttonBox.getChildren().addAll(spacer, cancelButton, saveButton);
 
+        VBox acceptUnpairedBox = new VBox(3, acceptUnpairedCheck, acceptUnpairedNote);
         VBox dispatchBox = new VBox(3, directDispatchCheck, directDispatchNote);
         VBox notifyBox = new VBox(5, disconnectNotifyCheck, disconnectNotifyNote, graceBox, graceNote);
-        VBox root = new VBox(12, grid, keyNote, dispatchBox, notifyBox, debugLogCheck, noteLabel, errorLabel, buttonBox);
+        VBox root = new VBox(12, grid, keyNote, acceptUnpairedBox, dispatchBox, notifyBox, debugLogCheck, noteLabel, errorLabel,
+                buttonBox);
         root.setPadding(new Insets(15));
 
         Stage stage = new Stage();
         stage.setTitle("MessageFlow 設定");
         stage.initOwner(owner);
         stage.initModality(Modality.WINDOW_MODAL);
-        stage.setScene(new Scene(root, 600, 580));
+        stage.setScene(new Scene(root, 600, 640));
 
         cancelButton.setOnAction(e -> stage.close());
 
@@ -187,7 +197,13 @@ public final class MessageFlowSettingsDialog {
             config.setDisconnectNotify(disconnectNotifyCheck.isSelected());
             config.setDisconnectGraceSeconds((int) graceSlider.getValue());
             config.setDebugLogEnabled(debugLogCheck.isSelected());
+            boolean closeUnpaired = config.isAcceptUnpairedSenders() && !acceptUnpairedCheck.isSelected();
+            config.setAcceptUnpairedSenders(acceptUnpairedCheck.isSelected());
             config.save();
+            if (closeUnpaired) {
+                // OFF にしたら、キーで確認していない接続 (従来の送り手) を閉じる
+                PairedWebSocketHandler.closeUnpaired();
+            }
 
             stage.close();
 

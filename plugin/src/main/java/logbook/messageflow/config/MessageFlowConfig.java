@@ -93,6 +93,12 @@ public final class MessageFlowConfig {
      * 無ければ、最初に読み込んだときに作って保存する。ログには書かない。
      */
     private volatile String pairingKey;
+    /**
+     * ペアリングに対応していない送り手 (元の DevTools 拡張など。最初のメッセージが mf-hello でない接続) からも受け付けるか。
+     * 既定は ON (今までの送り手が、そのまま使える)。すべての送り手にキーを入力したら OFF にする。
+     * OFF なら、キーで確認できた送り手だけを受け付ける。Origin・パス・uri・大きさの制限は、どちらでも同じ。
+     */
+    private volatile boolean acceptUnpairedSenders = true;
 
     private MessageFlowConfig() {
         boolean loaded = loadFromJsonFile();
@@ -166,6 +172,9 @@ public final class MessageFlowConfig {
             if (json.containsKey("pairingKey")) {
                 this.pairingKey = json.getString("pairingKey", "");
             }
+            if (json.containsKey("acceptUnpairedSenders")) {
+                this.acceptUnpairedSenders = json.getBoolean("acceptUnpairedSenders", this.acceptUnpairedSenders);
+            }
             return true;
         } catch (Exception e) {
             logger.warn(CONFIG_FILE + " の読み込みに失敗しました。デフォルト値を使用します。", e);
@@ -214,6 +223,7 @@ public final class MessageFlowConfig {
                     .add("disconnectNotify", this.disconnectNotify)
                     .add("disconnectGraceSeconds", this.disconnectGraceSeconds)
                     .add("pairingKey", this.pairingKey)
+                    .add("acceptUnpairedSenders", this.acceptUnpairedSenders)
                     .build();
 
             Map<String, Object> writerConfig = Map.of(JsonGenerator.PRETTY_PRINTING, true);
@@ -309,6 +319,14 @@ public final class MessageFlowConfig {
 
     public void setDisconnectNotify(boolean disconnectNotify) {
         this.disconnectNotify = disconnectNotify;
+    }
+
+    public boolean isAcceptUnpairedSenders() {
+        return this.acceptUnpairedSenders;
+    }
+
+    public void setAcceptUnpairedSenders(boolean acceptUnpairedSenders) {
+        this.acceptUnpairedSenders = acceptUnpairedSenders;
     }
 
     public int getDisconnectGraceSeconds() {

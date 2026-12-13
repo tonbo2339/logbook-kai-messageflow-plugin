@@ -101,6 +101,59 @@ class PairingHandshakeTest {
     }
 
     @Test
+    void legacyFirstMessageWhenUnpairedAllowed() {
+        PairingHandshake hs = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+        assertEquals(Step.Kind.LEGACY, hs.accept("{\"method\":\"POST\",\"uri\":\"/kcsapi/api_port/port\",\"postData\":\"api_token=x\"}").kind);
+        assertEquals(State.LEGACY, hs.state());
+        assertTrue(hs.isAuthenticated() && hs.isLegacy(), "このあとは payload を受け取る");
+        assertFalse(hs.expire(), "受け付けた従来の送り手は、時間切れにしない");
+        // 大きいもの・JSON でないもの・type の無い JSON も、従来の送り手の payload
+        for (String text : new String[] { "x".repeat(PairingHandshake.MAX_PRE_AUTH_LENGTH + 1), "not json", "{\"type\":\"mf-auth\"}", "[]" }) {
+            PairingHandshake other = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+            assertEquals(Step.Kind.LEGACY, other.accept(text).kind, text.length() > 40 ? "large" : text);
+        }
+    }
+
+    @Test
+    void helloShapedFirstMessageNeverBecomesLegacy() {
+        String[] badHellos = {
+                "{\"type\":\"mf-hello\",\"v\":1,\"nonce\":\"AAAAAAAAAAAAAAAAAAAA\"}", // 15 バイト
+                "{\"type\":\"mf-hello\",\"v\":2,\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\"}", // バージョン違い
+                "{\"type\":\"mf-hello\"}", // nonce なし
+        };
+        for (String text : badHellos) {
+            PairingHandshake hs = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+            assertEquals(Step.Kind.REJECT, hs.accept(text).kind, text);
+            assertEquals(State.FAILED, hs.state());
+        }
+        // 正しい hello のあとは、受け付ける設定でも auth が必要
+        PairingHandshake hs = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+        TestClient client = new TestClient(this.key);
+        assertEquals(Step.Kind.REPLY, hs.accept(client.hello()).kind);
+        assertTrue(hs.isAwaitingAuth());
+        assertEquals(Step.Kind.REJECT, hs.accept("{\"method\":\"POST\",\"uri\":\"/kcsapi/api_port/port\"}").kind);
+        assertFalse(hs.isAuthenticated());
+    }
+
+    @Test
+    void revokeUnpairedOnlyAffectsSessionsOpenedWithTheOption() {
+        PairingHandshake legacy = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+        legacy.accept("{\"uri\":\"/kcsapi/x\"}");
+        assertTrue(legacy.revokeUnpaired());
+        assertFalse(legacy.isAuthenticated());
+        PairingHandshake idle = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+        assertTrue(idle.revokeUnpaired(), "まだ何も来ていない接続も");
+        PairingHandshake paired = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, true);
+        TestClient client = new TestClient(this.key);
+        client.verifyServer(paired.accept(client.hello()).reply);
+        paired.accept(client.auth());
+        assertFalse(paired.revokeUnpaired(), "キーで確認した接続は、そのまま");
+        assertTrue(paired.isAuthenticated());
+        PairingHandshake strict = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH, false);
+        assertFalse(strict.revokeUnpaired(), "受け付けない設定で開いた接続は、そのまま (時間切れで閉じる)");
+    }
+
+    @Test
     void payloadInsteadOfAuthIsRejected() {
         PairingHandshake hs = new PairingHandshake(() -> this.key, TestClient.PORT, TestClient.PATH);
         TestClient client = new TestClient(this.key);

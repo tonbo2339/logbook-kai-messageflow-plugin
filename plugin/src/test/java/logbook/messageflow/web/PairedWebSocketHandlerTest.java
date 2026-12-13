@@ -50,13 +50,128 @@ class PairedWebSocketHandlerTest {
     /** 時計のずれ (ナノ秒)。確認待ちの古さのテストで進める */
     private final AtomicLong clockOffset = new AtomicLong();
 
+    /** キーで確認できた送り手だけを受け付けるハンドラー (acceptUnpairedSenders = OFF) */
     private PairedWebSocketHandler handler(long timeoutMillis) {
+        return handler(timeoutMillis, false);
+    }
+
+    /** acceptUnpaired: ペアリングに対応していない送り手からも受け付けるか (acceptUnpairedSenders) */
+    private PairedWebSocketHandler handler(long timeoutMillis, boolean acceptUnpaired) {
         return new PairedWebSocketHandler(WebSocketStatus.API, "API", TestClient.PATH,
                 (session, message) -> {
                     this.delivered.add(message.getPayload());
                     session.sendMessage(new TextMessage("ok"));
                 },
-                () -> this.key, this.scheduler, timeoutMillis, () -> System.nanoTime() + this.clockOffset.get());
+                () -> this.key, () -> acceptUnpaired, this.scheduler, timeoutMillis,
+                () -> System.nanoTime() + this.clockOffset.get());
+    }
+
+    @Test
+    void legacyPayloadAcceptedWhenUnpairedSendersAllowed() throws Exception {
+        int before = WebSocketStatus.API.getCount();
+        PairedWebSocketHandler handler = handler(10_000, true);
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        assertEquals(before, WebSocketStatus.API.getCount(), "最初のメッセージの前は、接続数に数えない");
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertEquals(List.of(PAYLOAD, PAYLOAD), this.delivered, "最初のメッセージから payload として受け取る");
+        assertTrue(session.isOpen());
+        assertEquals(List.of("ok", "ok"), session.sent, "hello の返事は送らない (payload の返事だけ)");
+        assertEquals(before + 1, WebSocketStatus.API.getCount(), "従来の送り手も、接続数に数える");
+        assertEquals(0, PairedWebSocketHandler.pendingSessions(), "確認待ちから外す");
+        session.close(CloseStatus.NORMAL);
+        assertEquals(before, WebSocketStatus.API.getCount());
+    }
+
+    @Test
+    void legacyPayloadRejectedWhenUnpairedSendersNotAllowed() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, false);
+        FakeSession session = new FakeSession(handler);
+        handler.afterConnectionEstablished(session);
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertEquals(CloseStatus.POLICY_VIOLATION, session.closeStatus);
+        assertTrue(this.delivered.isEmpty());
+    }
+
+    @Test
+    void failedHelloNeverFallsBackToLegacy() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, true);
+        // 形の違う hello (nonce が 15 バイト)
+        FakeSession malformed = new FakeSession(handler);
+        handler.afterConnectionEstablished(malformed);
+        handler.handleTextMessage(malformed, new TextMessage("{\"type\":\"mf-hello\",\"v\":1,\"nonce\":\"AAAAAAAAAAAAAAAAAAAA\"}"));
+        assertEquals(CloseStatus.POLICY_VIOLATION, malformed.closeStatus, "形の違う hello は閉じる");
+        handler.handleTextMessage(malformed, new TextMessage(PAYLOAD));
+        // キーの違う送り手 (hello のあとの auth が合わない)
+        FakeSession wrongKey = new FakeSession(handler);
+        handler.afterConnectionEstablished(wrongKey);
+        TestClient client = new TestClient(PairingCrypto.decodeKey(PairingCrypto.generateKey()));
+        handler.handleTextMessage(wrongKey, new TextMessage(client.hello()));
+        handler.handleTextMessage(wrongKey, new TextMessage(client.auth()));
+        assertEquals(CloseStatus.POLICY_VIOLATION, wrongKey.closeStatus, "証明が合わなければ閉じる");
+        handler.handleTextMessage(wrongKey, new TextMessage(PAYLOAD));
+        // hello のあと、auth の代わりに payload
+        FakeSession payloadInsteadOfAuth = new FakeSession(handler);
+        handler.afterConnectionEstablished(payloadInsteadOfAuth);
+        handler.handleTextMessage(payloadInsteadOfAuth, new TextMessage(new TestClient(this.key).hello()));
+        handler.handleTextMessage(payloadInsteadOfAuth, new TextMessage(PAYLOAD));
+        assertEquals(CloseStatus.POLICY_VIOLATION, payloadInsteadOfAuth.closeStatus, "hello で始めたら、最後まで確認する");
+        assertTrue(this.delivered.isEmpty(), "hello で始めて失敗した接続からは、何も受け取らない");
+    }
+
+    @Test
+    void idlePreAuthSessionNotClosedWhenUnpairedSendersAllowed() throws Exception {
+        PairedWebSocketHandler handler = handler(200, true);
+        FakeSession idle = new FakeSession(handler);
+        handler.afterConnectionEstablished(idle);
+        Thread.sleep(600);
+        assertTrue(idle.isOpen(), "最初のメッセージまで黙っていても、閉じない");
+        handler.handleTextMessage(idle, new TextMessage(PAYLOAD));
+        assertEquals(List.of(PAYLOAD), this.delivered);
+        idle.close(CloseStatus.NORMAL);
+
+        // hello を送ったあとは、時間切れがある
+        FakeSession stalled = new FakeSession(handler);
+        handler.afterConnectionEstablished(stalled);
+        handler.handleTextMessage(stalled, new TextMessage(new TestClient(this.key).hello()));
+        Thread.sleep(600);
+        assertEquals(CloseStatus.POLICY_VIOLATION, stalled.closeStatus, "hello のあと時間内に auth が来なければ閉じる");
+    }
+
+    @Test
+    void goodKeyStillWorksWhenUnpairedSendersAllowed() throws Exception {
+        PairedWebSocketHandler handler = handler(10_000, true);
+        FakeSession session = authenticated(handler);
+        assertTrue(session.isOpen());
+        handler.handleTextMessage(session, new TextMessage(PAYLOAD));
+        assertEquals(List.of(PAYLOAD), this.delivered);
+        session.close(CloseStatus.NORMAL);
+    }
+
+    @Test
+    void closeUnpairedClosesLegacyAndIdleButKeepsPaired() throws Exception {
+        int before = WebSocketStatus.API.getCount();
+        PairedWebSocketHandler handler = handler(10_000, true);
+        FakeSession legacy = new FakeSession(handler);
+        handler.afterConnectionEstablished(legacy);
+        handler.handleTextMessage(legacy, new TextMessage(PAYLOAD));
+        FakeSession idle = new FakeSession(handler);
+        handler.afterConnectionEstablished(idle);
+        FakeSession paired = authenticated(handler);
+        PairedWebSocketHandler offHandler = handler(10_000, false);
+        FakeSession pairedOff = authenticated(offHandler);
+
+        PairedWebSocketHandler.closeUnpaired();
+        assertEquals(CloseStatus.POLICY_VIOLATION, legacy.closeStatus, "従来の送り手は閉じる");
+        assertEquals(CloseStatus.POLICY_VIOLATION, idle.closeStatus, "まだ何も来ていない接続も閉じる (OFF のあとに従来の送り手として受け付けないため)");
+        assertTrue(paired.isOpen() && pairedOff.isOpen(), "キーで確認した接続は、そのまま");
+        handler.handleTextMessage(legacy, new TextMessage(PAYLOAD)); // 閉じる前に届いていた分
+        assertEquals(List.of(PAYLOAD), this.delivered, "閉じたあとの従来の送り手のものは受け取らない");
+        paired.close(CloseStatus.NORMAL);
+        pairedOff.close(CloseStatus.NORMAL);
+        assertEquals(before, WebSocketStatus.API.getCount());
+        assertEquals(0, PairedWebSocketHandler.pendingSessions());
     }
 
     @Test
